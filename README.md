@@ -45,7 +45,13 @@ pub class Driver
 pub class DriverFactory
   open : &Self -> Effect Drive DriverError              -- a fresh driver per scenario
   parallel : &Self -> usize                             -- how many scenarios may run at once
+  patience : &Self -> u64                               -- ms a failing `then` is asked again (default 0: once)
+  patience it = 0
 ```
+
+An app that changes on its own (a daemon, sources in real time) answers a query a little after the act
+that caused it. Its factory's `patience` makes the runner ask a failing `then` again every 100 ms until
+the patience runs out; the last answer decides. With the default of 0 a `then` is asked once.
 
 `Drivers` (the factory) is the runner's id_effect capability (`caps!(Drivers)`). `src/protocol.vlt` speaks
 the `--test-driver` newline-delimited JSON protocol (commands out, `{"ok":…}` answers and dumps in), for an
