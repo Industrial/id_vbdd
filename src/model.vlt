@@ -48,6 +48,11 @@ pub data Entry
   pub source    String
   pub states    (Vec String)
   pub keyframes (Vec String)
+  -- What an app's lint finds at `source` (`onclick ~ NEEDLE`, `key Enter`, `flag --demo`), to
+  -- tell apart several entries in one function; free-form, empty when not needed.
+  pub hook      String
+  -- One line on what the entry does.
+  pub what      String
 
 @derive Debug Clone PartialEq Eq
 pub data Model
@@ -63,6 +68,8 @@ entry kind id source = Entry {
   source = source.to_string (),
   states = Vec::new (),
   keyframes = Vec::new (),
+  hook = String::new (),
+  what = String::new (),
 }
 
 pub handler : &str -> &str -> Entry
@@ -89,6 +96,20 @@ animation id source keyframes = Entry {
 pub in_states : Entry -> &[&str] -> Entry
 in_states e states = Entry {
   states = strings states,
+  ...e
+}
+
+-- The entry with the locator an app's lint finds at its source.
+pub hooked : Entry -> &str -> Entry
+hooked e hook = Entry {
+  hook = hook.to_string (),
+  ...e
+}
+
+-- The entry with one line on what it does.
+pub described : Entry -> &str -> Entry
+described e what = Entry {
+  what = what.to_string (),
   ...e
 }
 
@@ -187,3 +208,9 @@ test "a model that matches the code is clean"
   l = lint (&m) (&found)
   assert! \-> lint_clean (&l)
   assert! \-> lint_report (&l) == ""
+
+test "an entry carries its lint hook and a line on what it does"
+  e = described (hooked (handler "card.stop" "src/card.vlt:view") "onclick ~ stop") "Stops the session"
+  assert! \-> e.hook == "onclick ~ stop"
+  assert! \-> e.what == "Stops the session"
+  assert! \-> (timer "t" "s").hook.is_empty ()
