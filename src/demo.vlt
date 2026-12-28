@@ -1,0 +1,356 @@
+-- A tiny app, its in-memory Driver and its suite: the reference for an app's
+-- own, and what id_vbdd's tests and the bare `vbdd` binary run.
+--
+-- The app is a counter with a panel:
+--   #inc (button)     click: the count goes up by one          handler counter.inc
+--   Escape            the panel opens or closes                handler panel.toggle (open, closed)
+--   {"set":N}         an injected event sets the count         event counter.set
+--   autosave          1000 ms after a change, #status: saved   timer autosave
+--   panel slide       200 ms after it opens, in three frames   animation panel.slide (0, 0.5, 1)
+--   CLI --version     prints `demo 1.0`                        cli cli.version
+--   CLI count         prints the count                         cli cli.count
+--
+-- The count is meant to stop at nine, but the app does not do it yet: change
+-- 0002-cap is proposed and its scenario runs as expected-fail.
+
+import std::sync::{Arc, Mutex, PoisonError}
+
+import id_effect::{Effect, fail, succeed, sync}
+
+import crate::change::{Change, adds, implemented, proposed}
+import crate::driver::{Answer, Drive, Driver, DriverError, DriverFactory, Drivers, Fixture, Node, Rect, driver_error, nodes_answer, text_answer}
+import crate::model::{Model, animation, cli, event, handler, in_states, model_of, timer}
+import crate::suite::{Suite, suite}
+import crate::tree::{Action, Feature, Query, advance, attr, click, contains, dump, equals, exit_code, feature, given_act, given_fixture, hidden, hit, hit_in, inject, key, output, rule, run_cli, scenario, text, then, then_frame, visible, when, when_all, when_in}
+
+-- How long the panel takes to slide open, and how long after a change it saves.
+pub const SLIDE_MS : u64 = 200
+pub const SAVE_MS : u64 = 1000
+
+const UNIT : () = ()
+
+@derive Debug Clone PartialEq Default
+pub data App
+  pub count      i64
+  pub open       bool
+  -- Milliseconds since the panel opened (the slide's clock).
+  pub opened_for u64
+  -- Milliseconds since the last unsaved change, if there is one.
+  pub dirty_for  (Option u64)
+  pub saved      bool
+  pub output     String
+  pub exit       i32
+  pub running    bool
+
+-- The app on a fixture: `default` (count 0) or `busy` (count 5).
+pub boot : &str -> Result App String
+boot fixture =
+  | fixture == "default" = Ok $ App::default ()
+  | fixture == "busy"    = Ok (App {
+    count = 5,
+    ...App::default ()
+  })
+  | _                    = Err "no fixture {fixture}"
+
+changed : App -> App
+changed a = App {
+  dirty_for = Some 0,
+  saved = false,
+  ...a
+}
+
+-- What an act does to the app.
+pub apply : App -> &Action -> Result App String
+apply a act =
+  | !a.running                              = Err "the app is not running".to_string ()
+  | act is Action::Click sel && sel == "#inc" = Ok $ changed (App {
+    count = a.count + 1,
+    ...a
+  })
+  | act is Action::Click sel                = Err "no element {sel}"
+  | act is Action::Key k _ && k == "Escape"   = Ok (App {
+    open = !a.open,
+    opened_for = 0,
+    ...a
+  })
+  | act is Action::Key _ _                  = Ok a
+  | act is Action::Inject json              = injected a json
+  | act is Action::Cli args                 = Ok $ ran a args
+  | _                                       = Err "the demo app cannot {crate::tree::action_line act}"
+
+injected : App -> &str -> Result App String
+injected a json =
+  v = (serde_json::from_str json) : Result serde_json::Value serde_json::Error
+  | v is Ok value = set_from a $ (value.get "set").and_then (\n -> n.as_i64 ())
+  | _             = Err "not an event: {json}"
+
+set_from : App -> Option i64 -> Result App String
+set_from a n =
+  | n is Some count = Ok $ changed (App {
+    count,
+    ...a
+  })
+  | _               = Err "an event without set".to_string ()
+
+ran : App -> &[String] -> App
+ran a args =
+  line = args.join " "
+  | line == "--version" = App {
+    output = "demo 1.0".to_string (),
+    exit = 0,
+    ...a
+  }
+  | line == "count"     = App {
+    output = "{a.count}",
+    exit = 0,
+    ...a
+  }
+  | _                   = App {
+    output = "usage: demo --version | count".to_string (),
+    exit = 2,
+    ...a
+  }
+
+-- The clock moves on: the slide advances, and a change old enough is saved.
+pub tick : App -> u64 -> App
+tick a ms =
+  opened_for = (a.opened_for + ms).min SLIDE_MS
+  dirty = a.dirty_for.map (\d -> d + ms)
+  | dirty is Some d && d >= SAVE_MS = App {
+    opened_for,
+    dirty_for = None,
+    saved = true,
+    ...a
+  }
+  | _                               = App {
+    opened_for,
+    dirty_for = dirty,
+    ...a
+  }
+
+-- The slide's progress, as its keyframe: 0, 0.5 or 1 (or the closest below).
+pub frame : &App -> &'static str
+frame a =
+  | a.opened_for >= SLIDE_MS     = "1"
+  | a.opened_for * 2 >= SLIDE_MS = "0.5"
+  | _                            = "0"
+
+node : &str -> &str -> &str -> bool -> Vec (String, String) -> Node
+node id tag t visible attrs = Node {
+  id = id.to_string (),
+  tag = tag.to_string (),
+  classes = Vec::new (),
+  text = t.to_string (),
+  rect = Rect::default (),
+  visible,
+  attrs,
+}
+
+status_of : &App -> &'static str
+status_of a =
+  | a.saved = "saved"
+  | _       = ""
+
+-- The document.
+pub document : &App -> Vec Node
+document a =
+  status = status_of a
+  slide = [("data-anim".to_string (), "panel-slide:{frame a}")].to_vec ()
+  [node "inc" "button" "+" true (Vec::new ()), node "count" "span" (&"{a.count}") true (Vec::new ()), node "panel" "div" "" a.open slide, node "status" "span" status true (Vec::new ())].to_vec ()
+
+pub answer : &App -> &Query -> Result Answer String
+answer a q =
+  | !a.running         = Err "the app is not running".to_string ()
+  | q is Query::Dump   = Ok $ nodes_answer $ document a
+  | q is Query::Output = Ok (Answer {
+    exit = Some a.exit,
+    ...text_answer (&a.output)
+  })
+  | q is Query::Run args =
+    r = ran (a.clone ()) args
+    Ok (Answer {
+      exit = Some r.exit,
+      ...text_answer (&r.output)
+    })
+  | _                  = Err "the demo app has no graph".to_string ()
+
+-- The in-memory driver: one app behind a lock.
+pub data DemoDriver
+  pub app (Arc (Mutex App))
+
+-- One step of the app under the lock: Err leaves it as it was.
+update : &Arc (Mutex App) -> (App -> Result App String) -> Result () String
+update app f =
+  mut guard = app.lock ().unwrap_or_else PoisonError::into_inner
+  next = f (guard.clone ())
+  | next is Ok a =
+    *guard := a
+    Ok ()
+  | next is Err e = Err e
+
+lifted : Result () String -> Effect () DriverError
+lifted r =
+  | r is Err e = fail $ driver_error (&e)
+  | _          = succeed UNIT
+
+instance Driver DemoDriver
+  start : &Self -> Fixture -> Effect () DriverError
+  start it fixture =
+    app = Arc::clone $ &it.app
+    (sync $ move \-> update (&app) (move \_ -> (boot (&fixture.name)).map (\a -> App {
+      running = true,
+      ...a
+    }))).flat_map lifted
+
+  stop : &Self -> Effect () DriverError
+  stop it =
+    app = Arc::clone $ &it.app
+    (sync $ move \-> update (&app) stopped).flat_map lifted
+
+  act : &Self -> Action -> Effect () DriverError
+  act it action =
+    app = Arc::clone $ &it.app
+    (sync $ move \-> update (&app) (move \a -> apply a (&action))).flat_map lifted
+
+  query : &Self -> Query -> Effect Answer DriverError
+  query it q =
+    app = Arc::clone $ &it.app
+    (sync $ move \-> answer (&app.lock ().unwrap_or_else PoisonError::into_inner) (&q)).flat_map answered
+
+  advance : &Self -> u64 -> Effect () DriverError
+  advance it ms =
+    app = Arc::clone $ &it.app
+    (sync $ move \-> update (&app) (move \a -> Ok $ tick a ms)).flat_map lifted
+
+  snapshot : &Self -> String -> Effect () DriverError
+  snapshot it path = fail $ driver_error (&"the demo app has no pixels to write to {path}")
+
+stopped : App -> Result App String
+stopped a =
+  | a.running = Ok (App {
+    running = false,
+    ...a
+  })
+  | _         = Err "stop: the app is not running".to_string ()
+
+answered : Result Answer String -> Effect Answer DriverError
+answered r =
+  | r is Ok a  = succeed a
+  | r is Err e = fail $ driver_error (&e)
+
+-- A fresh app per scenario, four at once.
+pub data DemoFactory = DemoFactory
+
+instance DriverFactory DemoFactory
+  open : &Self -> Effect Drive DriverError
+  open it = succeed (Drive {
+    inner = Arc::new (DemoDriver {
+      app = Arc::new $ Mutex::new $ App::default (),
+    }),
+  })
+
+  parallel : &Self -> usize
+  parallel it = 4
+
+pub drivers : Drivers
+drivers = Drivers {
+  inner = Arc::new DemoFactory,
+}
+
+pub model : Model
+model =
+  toggle = in_states (handler "panel.toggle" "src/demo.vlt:apply") (&["open", "closed"])
+  slide = animation "panel.slide" "src/demo.vlt:tick" (&["0", "0.5", "1"])
+  model_of $ [handler "counter.inc" "src/demo.vlt:apply", toggle, event "counter.set" "src/demo.vlt:injected", timer "autosave" "src/demo.vlt:tick", slide, cli "cli.version" "src/demo.vlt:ran", cli "cli.count" "src/demo.vlt:ran"].to_vec ()
+
+counter : Feature
+counter =
+  once = scenario "once" "One click shows 1" ([when "counter.inc" (click "#inc"), then dump (text "#count" "1")].to_vec ())
+  busy = scenario "busy" "From five, a click shows 6" ([given_fixture "busy", when "counter.inc" (click "#inc"), then dump (text "#count" "6")].to_vec ())
+  set = scenario "set" "An event sets the count" ([when "counter.set" (inject "{{\"set\":42}}"), then dump (text "#count" "42")].to_vec ())
+  saved = scenario "saved" "A change is saved after a second" ([given_act (click "#inc"), when "autosave" (advance 999), then dump (text "#status" ""), when "autosave" (advance 1), then dump (text "#status" "saved")].to_vec ())
+  cap = scenario "nine" "The count stops at nine" ([given_fixture "busy", given_act (click "#inc"), given_act (click "#inc"), given_act (click "#inc"), given_act (click "#inc"), when "counter.inc" (click "#inc"), then dump (text "#count" "9")].to_vec ())
+  feature "counter" "The counter" ([rule "inc" "Clicking + adds one" ([once, busy].to_vec ()), rule "set" "Events and time change it too" ([set, saved].to_vec ()), rule "cap" "It stops at nine" ([cap].to_vec ())].to_vec ())
+
+panel : Feature
+panel =
+  opens = scenario "opens" "Escape opens the closed panel" ([when_in "panel.toggle" "closed" (key "Escape"), then dump (visible "#panel")].to_vec ())
+  closes = scenario "closes" "Escape closes the open panel" ([given_act (key "Escape"), when_in "panel.toggle" "open" (key "Escape"), then dump (hidden "#panel")].to_vec ())
+  slides = scenario "slides" "The panel slides open in three frames" ([when_all ([hit_in "panel.toggle" "closed", hit "panel.slide"].to_vec ()) (key "Escape"), then_frame "panel.slide" "0" dump (attr "#panel" "data-anim" "panel-slide:0"), given_act (advance 100), then_frame "panel.slide" "0.5" dump (attr "#panel" "data-anim" "panel-slide:0.5"), given_act (advance 100), then_frame "panel.slide" "1" dump (attr "#panel" "data-anim" "panel-slide:1")].to_vec ())
+  feature "panel" "The panel" ([rule "toggle" "Escape toggles it" ([opens, closes].to_vec ()), rule "slide" "It slides" ([slides].to_vec ())].to_vec ())
+
+command_line : Feature
+command_line =
+  version = scenario "version" "--version names the app" ([when "cli.version" (run_cli (&["--version"])), then output (equals "demo 1.0"), then output (exit_code 0)].to_vec ())
+  count = scenario "count" "count prints the count" ([given_fixture "busy", when "cli.count" (run_cli (&["count"])), then output (contains "5")].to_vec ())
+  feature "cli" "The command line" ([rule "info" "It tells" ([version, count].to_vec ())].to_vec ())
+
+pub features : Vec Feature
+features = [counter (), panel (), command_line ()].to_vec ()
+
+pub changes : Vec Change
+changes =
+  first = adds (implemented "0001-counter" "The counter" "A count to show the runner on.") (&["counter/inc/once", "counter/inc/busy"])
+  cap = adds (proposed "0002-cap" "The count stops at nine" "One digit is all the display has.") (&["counter/cap/nine"])
+  [first, cap].to_vec ()
+
+pub demo_suite : Suite
+demo_suite = suite (model ()) (features ()) (changes ())
+
+@cfg test
+running : App
+running = App {
+  running = true,
+  ...App::default ()
+}
+
+@cfg test
+import crate::tree::{drag, graph, run_query}
+
+test "fixtures boot the app"
+  assert! \-> (boot "default").map (\a -> a.count) == Ok 0
+  assert! \-> (boot "busy").map (\a -> a.count) == Ok 5
+  assert! \-> boot "x" == Err ("no fixture x".to_string ())
+
+test "a stopped app takes no acts and answers no queries"
+  assert! \-> apply (App::default ()) (&click "#inc") == Err ("the app is not running".to_string ())
+  assert! \-> answer (&App::default ()) (&dump ()) == Err ("the app is not running".to_string ())
+  assert! \-> stopped (App::default ()) == Err ("stop: the app is not running".to_string ())
+
+test "acts change the app"
+  a = (apply (running ()) (&click "#inc")).unwrap ()
+  assert! \-> a.count == 1
+  assert! \-> a.dirty_for == Some 0
+  assert! \-> apply (running ()) (&click "#x") == Err ("no element #x".to_string ())
+  assert! \-> (apply (running ()) (&key "Escape")).map (\a -> a.open) == Ok true
+  assert! \-> apply (running ()) (&key "q") == Ok (running ())
+  assert! \-> apply (running ()) (&drag "#a" "#b") == Err ("the demo app cannot drag #a -> #b".to_string ())
+
+test "injected events set the count"
+  assert! \-> (apply (running ()) (&inject "{{\"set\":7}}")).map (\a -> a.count) == Ok 7
+  assert! \-> apply (running ()) (&inject "{{\"other\":7}}") == Err ("an event without set".to_string ())
+  assert! \-> apply (running ()) (&inject "nope") == Err ("not an event: nope".to_string ())
+
+test "the CLI answers --version, count, and usage"
+  v = (apply (running ()) (&run_cli (&["--version"]))).unwrap ()
+  assert! \-> (v.output, v.exit) == ("demo 1.0".to_string (), 0)
+  u = (apply (running ()) (&run_cli (&["what"]))).unwrap ()
+  assert! \-> u.exit == 2
+  r = (answer (&running ()) (&run_query (&["count"]))).unwrap ()
+  assert! \-> (r.text, r.exit) == ("0".to_string (), Some 0)
+  assert! \-> answer (&running ()) (&graph (&["x"])) == Err ("the demo app has no graph".to_string ())
+
+test "time saves a change and slides the panel"
+  a = (apply (running ()) (&click "#inc")).unwrap ()
+  assert! \-> !(tick (a.clone ()) 999).saved
+  saved = tick (tick a 999) 1
+  assert! \-> saved.saved
+  assert! \-> saved.dirty_for == None
+  assert! \-> frame (&tick (running ()) 99) == "0"
+  assert! \-> frame (&tick (running ()) 100) == "0.5"
+  assert! \-> frame (&tick (running ()) 500) == "1"
+  assert! \-> (tick (running ()) 500).opened_for == SLIDE_MS
+
+test "the demo suite is sound"
+  assert! \-> (crate::suite::problems (&demo_suite ())).is_empty ()
+  assert! \-> (drivers ()).inner.parallel () == 4

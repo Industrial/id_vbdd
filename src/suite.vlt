@@ -1,0 +1,175 @@
+-- A suite: an app's model, its tree and its changes, checked against each
+-- other before anything runs, and planned into the scenarios to run.
+--
+-- The checks are the gaps no run can close: an id named twice, a `when` that
+-- names an entry the model does not have (or a state it does not list), a
+-- keyframe that is not the animation's, a change that names a scenario that
+-- is not there (or a removed one that still is).
+
+import crate::change::{Change, expecting_failure, pending}
+import crate::model::{Entry, Kind, Model, duplicates, find}
+import crate::tree::{Feature, Hit, Keyframe, Placed, flatten, frames_of, hits_of, selected}
+
+@derive Debug Clone PartialEq
+pub data Suite
+  pub model    Model
+  pub features (Vec Feature)
+  pub changes  (Vec Change)
+
+pub suite : Model -> Vec Feature -> Vec Change -> Suite
+suite model features changes = Suite {
+  model,
+  features,
+  changes,
+}
+
+-- A scenario to run, and the pending change that expects it to fail (if any).
+@derive Debug Clone PartialEq
+pub data Planned
+  pub placed      Placed
+  pub expect_fail (Option String)
+
+-- The scenarios the filter selects, in tree order.
+pub plan : &Suite -> &str -> Vec Planned
+plan s filter = (((flatten (&s.features)).into_iter ().filter (\p -> selected filter (&p.id))).map (\p -> planned (&s.changes) p)).collect ()
+
+planned : &[Change] -> Placed -> Planned
+planned changes p = Planned {
+  expect_fail = expecting_failure changes (&p.id),
+  placed = p,
+}
+
+-- Every scenario id in the tree.
+pub scenario_ids : &Suite -> Vec String
+scenario_ids s = ((flatten (&s.features)).iter ().map (\p -> p.id.clone ())).collect ()
+
+-- Everything wrong with the suite as written, one line each; empty is sound.
+pub problems : &Suite -> Vec String
+problems s =
+  placed = flatten (&s.features)
+  ids = scenario_ids s
+  mut out = Vec::new () : Vec String
+  out.extend ((duplicates $ (s.model.entries.iter ().map (\e -> e.id.clone ())).collect ()).into_iter ().map (\d -> "model: the id {d} is named more than once"))
+  out.extend ((duplicates (ids.clone ())).into_iter ().map (\d -> "tree: the scenario {d} is defined more than once"))
+  out.extend ((duplicates $ (s.changes.iter ().map (\c -> c.id.clone ())).collect ()).into_iter ().map (\d -> "changes: the change {d} is defined more than once"))
+  out.extend (placed.iter ().flat_map (\p -> scenario_problems (&s.model) p))
+  out.extend (s.changes.iter ().flat_map (\c -> change_problems c (&ids)))
+  out
+
+scenario_problems : &Model -> &Placed -> Vec String
+scenario_problems m p =
+  hits = ((hits_of (&p.scenario)).into_iter ().filter_map (\h -> hit_problem m (&h))).map (\why -> "{p.id}: {why}")
+  frames = ((frames_of (&p.scenario)).into_iter ().filter_map (\k -> frame_problem m (&k))).map (\why -> "{p.id}: {why}")
+  (hits.chain frames).collect ()
+
+-- What is wrong with a `when`'s hit, if anything.
+pub hit_problem : &Model -> &Hit -> Option String
+hit_problem m h =
+  | find m (&h.id) is Some e = state_problem (&e) h
+  | _                        = Some "when names {h.id}, which the model does not have"
+
+state_problem : &Entry -> &Hit -> Option String
+state_problem e h =
+  | h.state.as_ref () is Some s =
+    | e.states.is_empty ()   = Some "when names {h.id} in the state {s}, but it has no states"
+    | e.states.contains s    = None
+    | _                      = Some "when names {h.id} in the state {s}, which is not one of its states ({listed (&e.states)})"
+  | e.states.is_empty ()        = None
+  | _                           = Some "when names {h.id} without a state; name one of {listed (&e.states)}"
+
+listed : &[String] -> String
+listed xs = xs.join ", "
+
+-- What is wrong with a `then`'s keyframe, if anything.
+pub frame_problem : &Model -> &Keyframe -> Option String
+frame_problem m k =
+  | find m (&k.entry) is Some e =
+    | e.kind != Kind::Animation       = Some "then asserts a keyframe of {k.entry}, which is not an animation"
+    | e.keyframes.contains (&k.frame) = None
+    | _                               = Some "then asserts the keyframe {k.frame} of {k.entry}, which is not one of its keyframes"
+  | _                           = Some "then asserts a keyframe of {k.entry}, which the model does not have"
+
+change_problems : &Change -> &[String] -> Vec String
+change_problems c ids =
+  named = (((c.adds.iter ()).chain (c.modifies.iter ())).filter (\id -> !ids.contains id)).map (\id -> "change {c.id}: names the scenario {id}, which does not exist")
+  removed = (c.removes.iter ()).filter_map (\id -> removal_problem c id (ids.contains id))
+  (named.chain removed).collect ()
+
+removal_problem : &Change -> &String -> bool -> Option String
+removal_problem c id present =
+  | pending c && !present = Some "change {c.id}: removes the scenario {id}, which does not exist"
+  | !pending c && present = Some "change {c.id}: is implemented, but the scenario {id} it removes is still there"
+  | _                     = None
+
+@cfg test
+import crate::change::{accepted, adds, implemented, modifies, proposed, removes}
+@cfg test
+import crate::model::{animation, handler, in_states, model_of, timer}
+@cfg test
+import crate::tree::{click, dump, exists, feature, rule, scenario, then, then_frame, when, when_in}
+
+@cfg test
+model : Model
+model =
+  toggle = in_states (handler "p.toggle" "src/p.vlt:on_key") (&["open", "closed"])
+  slide  = animation "p.slide" "src/p.vlt:slide" (&["0", "1"])
+  model_of $ [handler "c.inc" "src/c.vlt:on_click", toggle, slide, timer "t" "src/t.vlt:tick"].to_vec ()
+
+@cfg test
+features : Vec Feature
+features =
+  good = scenario "good" "Fine" ([when "c.inc" (click "#inc"), when_in "p.toggle" "open" (click "#p"), then_frame "p.slide" "1" dump (exists "#p")].to_vec ())
+  other = scenario "other" "Fine too" ([when "c.inc" (click "#inc")].to_vec ())
+  [feature "f" "F" ([rule "r" "R" ([good, other].to_vec ())].to_vec ()), feature "g" "G" ([rule "s" "S" ([scenario "x" "X" (Vec::new ())].to_vec ())].to_vec ())].to_vec ()
+
+test "a sound suite has no problems"
+  s = suite (model ()) (features ()) ([adds (proposed "0001-a" "A" "w") (&["f/r/other"])].to_vec ())
+  assert! \-> (problems (&s)).is_empty ()
+
+test "plans follow the filter and mark expected failures"
+  s = suite (model ()) (features ()) ([adds (proposed "0001-a" "A" "w") (&["f/r/other"])].to_vec ())
+  all = plan (&s) ""
+  got = (all.iter ().map (\p -> p.placed.id.clone ())).collect () : Vec String
+  assert! \-> got == ["f/r/good".to_string (), "f/r/other".to_string (), "g/s/x".to_string ()].to_vec ()
+  assert! \-> all[0].expect_fail == None
+  assert! \-> all[1].expect_fail == Some ("0001-a".to_string ())
+  assert! \-> (plan (&s) "g").len () == 1
+  assert! \-> (plan (&s) "f/r/good").len () == 1
+  assert! \-> (plan (&s) "h").is_empty ()
+
+test "duplicates in the model, the tree and the changes are problems"
+  m = model_of $ [timer "t" "s", timer "t" "s"].to_vec ()
+  twice = scenario "x" "X" (Vec::new ())
+  fs = [feature "f" "F" ([rule "r" "R" ([twice.clone (), twice].to_vec ())].to_vec ())].to_vec ()
+  cs = [proposed "0001-a" "A" "w", accepted "0001-a" "A" "w"].to_vec ()
+  assert! \-> problems (&suite m fs cs) == ["model: the id t is named more than once".to_string (), "tree: the scenario f/r/x is defined more than once".to_string (), "changes: the change 0001-a is defined more than once".to_string ()].to_vec ()
+
+test "hits must name entries, and states exactly when the entry has them"
+  m = model ()
+  assert! \-> hit_problem (&m) (&crate::tree::hit "nope") == Some ("when names nope, which the model does not have".to_string ())
+  assert! \-> hit_problem (&m) (&crate::tree::hit_in "c.inc" "open") == Some ("when names c.inc in the state open, but it has no states".to_string ())
+  assert! \-> hit_problem (&m) (&crate::tree::hit_in "p.toggle" "gone") == Some ("when names p.toggle in the state gone, which is not one of its states (open, closed)".to_string ())
+  assert! \-> hit_problem (&m) (&crate::tree::hit "p.toggle") == Some ("when names p.toggle without a state; name one of open, closed".to_string ())
+  assert! \-> hit_problem (&m) (&crate::tree::hit_in "p.toggle" "closed") == None
+  assert! \-> hit_problem (&m) (&crate::tree::hit "c.inc") == None
+
+test "keyframes must be the animation's"
+  m = model ()
+  k = \e f -> Keyframe {
+    entry = (e : &str).to_string (),
+    frame = (f : &str).to_string (),
+  }
+  assert! \-> frame_problem (&m) (&k "p.slide" "1") == None
+  assert! \-> frame_problem (&m) (&k "p.slide" "0.5") == Some ("then asserts the keyframe 0.5 of p.slide, which is not one of its keyframes".to_string ())
+  assert! \-> frame_problem (&m) (&k "c.inc" "1") == Some ("then asserts a keyframe of c.inc, which is not an animation".to_string ())
+  assert! \-> frame_problem (&m) (&k "zz" "1") == Some ("then asserts a keyframe of zz, which the model does not have".to_string ())
+
+test "scenario problems carry the scenario id"
+  bad = scenario "bad" "Bad" ([when "nope" (click "#x"), then_frame "c.inc" "1" dump (exists "#x"), then dump (exists "#x")].to_vec ())
+  fs = [feature "f" "F" ([rule "r" "R" ([bad].to_vec ())].to_vec ())].to_vec ()
+  assert! \-> problems (&suite (model ()) fs (Vec::new ())) == ["f/r/bad: when names nope, which the model does not have".to_string (), "f/r/bad: then asserts a keyframe of c.inc, which is not an animation".to_string ()].to_vec ()
+
+test "changes must name scenarios that exist, and removals must match the status"
+  cs = [modifies (adds (proposed "0001-a" "A" "w") (&["f/r/zz"])) (&["f/r/yy"]), removes (proposed "0002-b" "B" "w") (&["f/r/gone", "f/r/good"]), removes (implemented "0003-c" "C" "w") (&["f/r/other", "f/r/old"])].to_vec ()
+  expected = ["change 0001-a: names the scenario f/r/zz, which does not exist", "change 0001-a: names the scenario f/r/yy, which does not exist", "change 0002-b: removes the scenario f/r/gone, which does not exist", "change 0003-c: is implemented, but the scenario f/r/other it removes is still there"].map (\s -> s.to_string ())
+  assert! \-> problems (&suite (model ()) (features ()) cs) == expected.to_vec ()

@@ -1,0 +1,196 @@
+-- Change files: `changes/NNNN-slug.vlt` (DESIGN §1).
+--
+-- New work starts with a change file and its scenarios. While the change is
+-- `proposed` or `accepted`, the scenarios it adds or modifies run as
+-- expected-fail: they go in red, and one that passes is an error, because a
+-- test that passes before the work is done proves nothing. Once the change is
+-- `implemented`, they must pass, and the scenarios it removes must be gone.
+--
+--   import id_vbdd::change::{Change, adds, proposed}
+--
+--   pub change : Change
+--   change = adds (proposed "0003-reset" "Reset the counter" "R should clear it") (&["counter/reset/r"])
+
+@derive Debug Clone Copy PartialEq Eq PartialOrd Ord Hash
+pub data Status
+  = Proposed
+  | Accepted
+  | Implemented
+
+pub status_name : Status -> &'static str
+status_name s =
+  | s is Status::Proposed    = "proposed"
+  | s is Status::Accepted    = "accepted"
+  | s is Status::Implemented = "implemented"
+
+@derive Debug Clone PartialEq Eq
+pub data Change
+  pub id       String
+  pub title    String
+  pub why      String
+  pub adds     (Vec String)
+  pub modifies (Vec String)
+  pub removes  (Vec String)
+  pub status   Status
+
+pub change_with : Status -> &str -> &str -> &str -> Change
+change_with status id title why = Change {
+  id = id.to_string (),
+  title = title.to_string (),
+  why = why.to_string (),
+  adds = Vec::new (),
+  modifies = Vec::new (),
+  removes = Vec::new (),
+  status,
+}
+
+pub proposed : &str -> &str -> &str -> Change
+proposed id title why = change_with Status::Proposed id title why
+
+pub accepted : &str -> &str -> &str -> Change
+accepted id title why = change_with Status::Accepted id title why
+
+pub implemented : &str -> &str -> &str -> Change
+implemented id title why = change_with Status::Implemented id title why
+
+-- The scenarios (`feature/rule/slug`) the change adds.
+pub adds : Change -> &[&str] -> Change
+adds c ids = Change {
+  adds = crate::model::strings ids,
+  ...c
+}
+
+pub modifies : Change -> &[&str] -> Change
+modifies c ids = Change {
+  modifies = crate::model::strings ids,
+  ...c
+}
+
+pub removes : Change -> &[&str] -> Change
+removes c ids = Change {
+  removes = crate::model::strings ids,
+  ...c
+}
+
+-- Whether the change's scenarios still wait for the work.
+pub pending : &Change -> bool
+pending c = c.status != Status::Implemented
+
+-- The pending change that makes this scenario expected-fail, if any.
+pub expecting_failure : &[Change] -> &str -> Option String
+expecting_failure changes id = (changes.iter ().find (\c -> pending c && (c.adds.iter ().any (\a -> a == id) || c.modifies.iter ().any (\m -> m == id)))).map (\c -> c.id.clone ())
+
+-- A slug is lowercase letters, digits and dashes, starting with a letter or digit.
+pub valid_slug : &str -> bool
+valid_slug s = !s.is_empty () && !s.starts_with '-' && s.chars ().all (\c -> c.is_ascii_lowercase () || c.is_ascii_digit () || c == '-')
+
+-- The number of a change file name (`0007-reset.vlt` -> 7).
+pub number_of : &str -> Option u32
+number_of name =
+  digits = (name.chars ().take_while (\c -> c.is_ascii_digit ())).collect () : String
+  | digits.len () == 4 && name.chars ().nth 4 == Some '-' && name.ends_with ".vlt" = digits.parse ().ok ()
+  | _                                                                       = None
+
+-- The next change id after the files that exist: `NNNN-slug`, one past the highest number.
+pub next_id : &[String] -> &str -> String
+next_id names slug =
+  highest = (names.iter ().filter_map (\n -> number_of n)).max ()
+  n = (highest.unwrap_or 0) + 1
+  "{n | 04}-{slug}"
+
+-- A new change file: proposed, adding one scenario to be written.
+pub template : &str -> &str -> String
+template id slug = rust
+  format!(
+      "-- Change {id}.\n\
+       --\n\
+       -- While proposed or accepted, the scenarios this change adds or modifies\n\
+       -- run as expected-fail: write them first, see them fail, then do the work.\n\
+       -- Once the work is done, mark it implemented: they must pass from then on.\n\
+       \n\
+       import id_vbdd::change::{{Change, adds, proposed}}\n\
+       \n\
+       pub change : Change\n\
+       change = adds (proposed \"{id}\" \"{slug}\" \"Why this change is wanted.\") (&[\"feature/rule/{slug}\"])\n"
+  )
+
+-- Every change: its id, status and title, then each scenario it names and
+-- where it stands. `known` is every scenario id in the tree.
+pub status_report : &[Change] -> &[String] -> String
+status_report changes known =
+  mut out = String::new ()
+  mut it = changes.iter ()
+  loop
+    Some c = it.next () else break
+    out.push_str (&"{c.id}  {status_name c.status}  {c.title}\n")
+    out.push_str (&(lines_for "adds" (&c.adds) c known))
+    out.push_str (&(lines_for "modifies" (&c.modifies) c known))
+    out.push_str (&(lines_for "removes" (&c.removes) c known))
+  | changes.is_empty () = "no changes\n".to_string ()
+  | _                   = out
+
+lines_for : &str -> &[String] -> &Change -> &[String] -> String
+lines_for verb ids c known = (ids.iter ().map (\id -> "  {verb} {id}  ({standing verb c (known.contains id)})\n")).collect ()
+
+-- Where one named scenario stands.
+standing : &str -> &Change -> bool -> &'static str
+standing verb c present =
+  | verb == "removes" && pending c && present  = "still runs until implemented"
+  | verb == "removes" && pending c             = "missing: a pending removal names a scenario that does not exist"
+  | verb == "removes" && present               = "still present: must be gone"
+  | verb == "removes"                          = "removed"
+  | !present                                   = "missing: no such scenario"
+  | pending c                                  = "expected-fail"
+  | _                                          = "must pass"
+
+@cfg test
+ids : &[&str] -> Vec String
+ids xs = crate::model::strings xs
+
+test "changes are built with their status and scenario lists"
+  c = removes (modifies (adds (accepted "0002-x" "X" "why") (&["a/b/c"])) (&["a/b/d"])) (&["a/b/e"])
+  assert! \-> c.status == Status::Accepted
+  assert! \-> c.adds == ids (&["a/b/c"])
+  assert! \-> c.modifies == ids (&["a/b/d"])
+  assert! \-> c.removes == ids (&["a/b/e"])
+  assert! \-> (proposed "1" "t" "w").status == Status::Proposed
+  assert! \-> (implemented "1" "t" "w").status == Status::Implemented
+  assert! \-> [status_name Status::Proposed, status_name Status::Accepted, status_name Status::Implemented] == ["proposed", "accepted", "implemented"]
+
+test "pending changes make their added and modified scenarios expected-fail"
+  cs = [adds (proposed "0001-a" "A" "w") (&["f/r/a"]), modifies (accepted "0002-b" "B" "w") (&["f/r/b"]), adds (implemented "0003-c" "C" "w") (&["f/r/c"])].to_vec ()
+  assert! \-> expecting_failure (&cs) "f/r/a" == Some ("0001-a".to_string ())
+  assert! \-> expecting_failure (&cs) "f/r/b" == Some ("0002-b".to_string ())
+  assert! \-> expecting_failure (&cs) "f/r/c" == None
+  assert! \-> expecting_failure (&cs) "f/r/z" == None
+
+test "slugs are lowercase words with dashes"
+  assert! \-> valid_slug "reset-counter2"
+  assert! \-> !valid_slug ""
+  assert! \-> !valid_slug "-x"
+  assert! \-> !valid_slug "Reset"
+  assert! \-> !valid_slug "a b"
+
+test "change numbers come from the file names"
+  assert! \-> number_of "0007-reset.vlt" == Some 7
+  assert! \-> number_of "007-reset.vlt" == None
+  assert! \-> number_of "0007reset.vlt" == None
+  assert! \-> number_of "0007-reset.txt" == None
+  assert! \-> number_of "README.md" == None
+
+test "the next id is one past the highest"
+  assert! \-> next_id (&ids (&["0001-a.vlt", "0009-b.vlt", "notes.md"])) "c" == "0010-c"
+  assert! \-> next_id (&Vec::new ()) "first" == "0001-first"
+
+test "the template is a proposed change that adds a scenario"
+  t = template "0004-reset" "reset"
+  assert! \-> t.contains "change = adds (proposed \"0004-reset\" \"reset\""
+  assert! \-> t.contains "import id_vbdd::change::{{Change, adds, proposed}}"
+  assert! \-> t.contains "(&[\"feature/rule/reset\"])"
+
+test "the status report says where each named scenario stands"
+  cs = [removes (adds (proposed "0001-a" "A" "w") (&["f/r/a", "f/r/gone"])) (&["f/r/old", "f/r/never"]), removes (modifies (implemented "0002-b" "B" "w") (&["f/r/b"])) (&["f/r/old", "f/r/x"])].to_vec ()
+  known = ids (&["f/r/a", "f/r/b", "f/r/old"])
+  expected = "0001-a  proposed  A\n  adds f/r/a  (expected-fail)\n  adds f/r/gone  (missing: no such scenario)\n  removes f/r/old  (still runs until implemented)\n  removes f/r/never  (missing: a pending removal names a scenario that does not exist)\n0002-b  implemented  B\n  modifies f/r/b  (must pass)\n  removes f/r/old  (still present: must be gone)\n  removes f/r/x  (removed)\n"
+  assert! \-> status_report (&cs) (&known) == expected
+  assert! \-> status_report (&Vec::new ()) (&known) == "no changes\n"

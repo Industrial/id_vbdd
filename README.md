@@ -1,0 +1,135 @@
+# id_vbdd
+
+Behaviour-driven tests as typed Voltaic values, on id_effect.
+
+An app describes **every way into it** (its interaction model), writes **Feature → Rule → Scenario → Step**
+trees against that model, and records new work as **change files**. `vbdd` runs the scenarios side by side
+on a Driver the app provides, judges each against its change's status, reports per scenario, measures
+**coverage of the model**, writes JUnit XML, and exits non-zero on any gap.
+
+## Concepts
+
+- **Interaction model** (`spec/model.vlt`): one entry per way in. Kinds: `handler` (click, key, wheel,
+  drag, drop, input), `event` (a graph event or API request), `timer`, `animation`, `cli`. Each entry has
+  a stable id, its source (`file:fn`), the states it applies in, and an animation's keyframes.
+- **Tree**: Feature → Rule → Scenario → Steps. A step is a typed value:
+  - `given_fixture "busy"`: the fixture the app starts from (default: `default`); `given_act a`: an act
+    that sets the scene and exercises nothing;
+  - `when "counter.inc" (click "#inc")`: an act and the model entry it exercises (`when_in id state a` for
+    an entry with states, `when_all hits a` for several);
+  - `then dump (text "#count" "1")`: a query and what its answer must satisfy (`then_frame entry frame q e`
+    also asserts an animation keyframe).
+
+  A scenario's id is `feature/rule/slug`.
+- **Change file** (`changes/NNNN-slug.vlt`): `id, title, why, adds, modifies, removes, status`. While a
+  change is `proposed` or `accepted`, the scenarios it adds or modifies run **expected-fail**: one that
+  passes is an error, because a test that passes before the work is done proves nothing. Once
+  `implemented`, they must pass, and the scenarios it removes must be gone.
+- **Coverage**: the targets are every entry without states, every (entry, state) pair, and every keyframe.
+  A target is covered when a scenario that **passed** names it (`when` for entries, `then_frame` for
+  keyframes). Expected failures cover nothing. The bar is 100%.
+
+## The Driver capability
+
+What a test can do to an app; each app implements it (`src/driver.vlt`):
+
+```voltaic
+pub class Driver
+  start : &Self -> Fixture -> Effect () DriverError     -- the fixture's name, and the mode (headless | window)
+  stop : &Self -> Effect () DriverError
+  act : &Self -> Action -> Effect () DriverError        -- click, key, type, wheel, drag, drop, CLI call, inject
+  query : &Self -> Query -> Effect Answer DriverError   -- the dump, the last CLI output, a CLI run, graph facts
+  advance : &Self -> u64 -> Effect () DriverError       -- the injected clock
+  snapshot : &Self -> String -> Effect () DriverError   -- the pixels, written to a path
+
+pub class DriverFactory
+  open : &Self -> Effect Drive DriverError              -- a fresh driver per scenario
+  parallel : &Self -> usize                             -- how many scenarios may run at once
+```
+
+`Drivers` (the factory) is the runner's id_effect capability (`caps!(Drivers)`). `src/protocol.vlt` speaks
+the `--test-driver` newline-delimited JSON protocol (commands out, `{"ok":…}` answers and dumps in), for an
+app whose Driver talks to a `--test-driver` process. `src/demo.vlt` is a complete small example: an
+in-memory app, its driver and factory, its model, tree and changes.
+
+## The runner and the CLI
+
+```
+vbdd run [--filter ID] [--mode headless|window] [--jobs N] [--junit PATH]
+vbdd coverage [--mode headless|window] [--jobs N] [--junit PATH]
+vbdd change new SLUG [--changes DIR]
+vbdd change status
+vbdd tree
+```
+
+- `run`: every scenario (or those under `--filter`: a feature, `feature/rule`, or one id), side by side
+  (`--jobs`, else the factory's `parallel`), each on its own driver: start on its fixture, the steps in
+  order (the first failure ends it), stop (always). Then the per-scenario report (`PASS`, `FAIL`, `XFAIL`,
+  `XPASS`), the coverage, and the JUnit file (default `target/vbdd/junit.xml`). It exits non-zero on any
+  gap: a problem in the suite as written (an id named twice, a `when` naming an entry or state the model
+  lacks, a keyframe that is not the animation's, a change naming a missing scenario), a failure, an
+  unexpected pass, or (on a whole run) an uncovered target.
+- `coverage`: the same run, reported as the model's coverage per kind and the targets not covered.
+- `change new SLUG`: writes `changes/NNNN-SLUG.vlt` (one past the highest number), proposed.
+- `change status`: every change, and where each scenario it names stands.
+- `tree`: the features, rules, scenarios and steps.
+
+The bare `vbdd` binary runs the demo suite. An app's own `vbdd` is one line of Rust over its suite and
+driver factory:
+
+```rust
+fn main() -> std::process::ExitCode {
+    id_vbdd::live::main_with(my_app::spec::suite(), my_app::spec::drivers())
+}
+```
+
+## Using it from an app
+
+```toml
+[dependencies]
+id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.1.0" }
+```
+
+id_vbdd pins `id_effect = "=0.13.0"`; an app that patches id_effect to a git revision
+(`[patch.crates-io]`) gets id_vbdd on the same revision, so the types unify.
+
+Write the model, the tree and the changes as Voltaic values and compile them with the app's other
+sources (a second `voltaic_driver::compile_dir` over `spec/` in `build.rs`, or `src/spec_*.vlt`):
+
+```voltaic
+import id_vbdd::model::{Model, animation, handler, in_states, model_of, timer}
+import id_vbdd::tree::{Feature, click, dump, feature, rule, scenario, text, then, when}
+
+pub model : Model
+model =
+  toggle = in_states (handler "panel.toggle" "src/ui.vlt:on_key") (&["open", "closed"])
+  model_of $ [handler "counter.inc" "src/ui.vlt:on_click", toggle, timer "autosave" "src/save.vlt:tick"].to_vec ()
+
+pub features : Vec Feature
+features =
+  once = scenario "once" "One click shows 1" ([when "counter.inc" (click "#inc"), then dump (text "#count" "1")].to_vec ())
+  [feature "counter" "The counter" ([rule "inc" "Clicking + adds one" ([once].to_vec ())].to_vec ())].to_vec ()
+```
+
+`id_vbdd::model::lint model found_ids` compares the model with the ids a source scan found, for the app's
+own lint (missing and stale entries).
+
+## Unit coverage
+
+`devenv shell -- coverage` (`bin/coverage`, shared with the other id_v repositories) runs the tests under
+cargo-llvm-cov with its default filename filter off, because Voltaic's generated Rust lives in the target
+directory. Each generated `OUT_DIR/X.rs` counts as `src/X.vlt`, `#[cfg(test)]` items are left out, and the
+run fails under **95%** of lines. The table is written to `target/coverage/table.md` and shown in CI's job
+summary. At 0.1.0 it is 99.4% (1493 of 1502 lines); what is left is `main.rs` and the two lines that read
+the process's own arguments.
+
+## Development
+
+```sh
+devenv shell -- check       # fmt, clippy -D warnings, tests under the coverage gate, cargo package
+devenv shell -- check-nix   # alejandra, nix flake check
+devenv test                 # both: the CI gate
+```
+
+Releases are tags `vX.Y.Z`, cut by equilibrium's release pull request; `publish.yml` makes the GitHub
+Release with the binary, .crate, SBOM and provenance, and publishes to crates.io.
