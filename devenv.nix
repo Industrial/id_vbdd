@@ -2,21 +2,28 @@
 #
 #   devenv shell              a shell with the toolchain; installs the git hooks, runs none
 #   devenv shell -- CMD       one command with the toolchain, no interactive shell
-#   devenv shell -- coverage  the tests under coverage, a table per .vlt, the 95% gate
+#   devenv shell -- coverage  line coverage of the .vlt source, gated by coverage.toml
 #   devenv test               the gate CI runs: `check`, then `check-nix`
 #
 # The gate is split so a quick loop needs no Nix build: `check` is cargo only,
 # `check-nix` builds the flake's checks (the package with its tests).
-{pkgs, ...}: {
+{pkgs, ...}: let
+  # id_vcov at the pin of flake.nix's `id_vcov` input (equilibrium moves it
+  # there), built by its overlay on this environment's nixpkgs.
+  vcovLock = (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.id_vcov.locked;
+  vcov = builtins.getFlake "github:${vcovLock.owner}/${vcovLock.repo}/${vcovLock.rev}?narHash=${vcovLock.narHash}";
+  inherit (vcov.overlays.default pkgs pkgs) id_vcov;
+in {
   languages.rust.enable = true;
 
   packages = [
     pkgs.alejandra
     pkgs.gitleaks
     pkgs.gh
-    # Line coverage (`coverage`, bin/coverage): nixpkgs' rustc has the profiler
-    # runtime, and llvm-cov/llvm-profdata must come from its own LLVM.
+    # Line coverage (`coverage`): nixpkgs' rustc has the profiler runtime, and
+    # llvm-cov/llvm-profdata must come from its own LLVM.
     pkgs.cargo-llvm-cov
+    id_vcov
   ];
 
   env.LLVM_COV = "${pkgs.rustc.llvm}/bin/llvm-cov";
@@ -27,17 +34,21 @@
       set -euo pipefail
       cargo fmt --check
       cargo clippy --locked --all-targets -- -D warnings
-      # The tests, run once: under coverage with its gate (bin/coverage), or
-      # plain with CHECK_COVERAGE=0 (CI's devenv job; its coverage job gates).
-      if [ "''${CHECK_COVERAGE:-1}" = 0 ]; then
-        cargo test --locked
-      else
-        bin/coverage
-      fi
+      cargo test --locked
       cargo package --locked --allow-dirty --quiet
     '';
+    # Voltaic's generated Rust lives in OUT_DIR, under target/, which
+    # cargo-llvm-cov's default ignore pattern hides; the report keeps it and
+    # drops only the toolchain and dependencies. id_vcov then maps the
+    # generated lines onto the .vlt lines and gates on coverage.toml's `min`;
+    # the table is also kept in target/cov.txt, for CI's job summary.
     coverage.exec = ''
-      exec bin/coverage "$@"
+      set -euo pipefail
+      cargo llvm-cov --locked --no-report
+      cargo llvm-cov report --no-default-ignore-filename-regex \
+        --ignore-filename-regex '/rustc/|/\.cargo/(registry|git)/|/nix/store/' \
+        --lcov --output-path target/cov.lcov
+      id_vcov check --lcov target/cov.lcov | tee target/cov.txt
     '';
     check-nix.exec = ''
       set -euo pipefail

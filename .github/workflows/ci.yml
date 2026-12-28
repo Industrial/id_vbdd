@@ -1,8 +1,9 @@
 name: CI
 # The gate, on every push to main and every pull request:
 #   devenv     fmt, clippy -D warnings, tests, cargo package (devenv.nix `check`)
-#   coverage   the tests under cargo-llvm-cov: a table per .vlt in the job
-#              summary, and a failure under 95% of lines (bin/coverage)
+#   coverage   devenv.nix `coverage`: cargo llvm-cov, then id_vcov check against
+#              coverage.toml (its minimum; there are no exclusions); the table
+#              per .vlt in the job summary
 #   demo       the bare `vbdd` on its demo suite: run, coverage, tree, change status
 #   flake      nix flake check: the package with its tests
 #   reproduce  the package built twice; any difference between the two fails
@@ -29,10 +30,7 @@ jobs:
       # The nixpkgs of flake.lock, not whatever the registry says today: that one may
       # have to build devenv, and may fail to.
       - run: nix profile install --inputs-from . nixpkgs#devenv
-      # The tests plain here; the coverage job runs them under coverage.
       - run: devenv shell -- check
-        env:
-          CHECK_COVERAGE: "0"
 
   coverage:
     runs-on: ubuntu-latest
@@ -43,12 +41,15 @@ jobs:
       - run: devenv shell -- coverage
       - name: The table in the job summary
         if: ${{ !cancelled() }}
-        run: cat target/coverage/table.md >> "$GITHUB_STEP_SUMMARY" || true
+        run: |
+          { echo '```text'; cat target/cov.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: coverage
-          path: target/coverage/
+          path: |
+            target/cov.lcov
+            target/cov.txt
           if-no-files-found: ignore
 
   demo:
