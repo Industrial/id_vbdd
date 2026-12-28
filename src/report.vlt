@@ -1,0 +1,197 @@
+-- What a run says: one line per scenario, a summary, the coverage, and a
+-- JUnit XML file for CI; and the gaps, every one of which fails the run.
+
+import crate::coverage::{Coverage, coverage_report, target_line}
+import crate::runner::{Outcome, ScenarioResult}
+
+-- One scenario's line.
+pub result_line : &ScenarioResult -> String
+result_line r =
+  | &r.outcome is Outcome::Passed               = "PASS   {r.id}  ({r.millis} ms)"
+  | &r.outcome is Outcome::Failed why           = "FAIL   {r.id}  ({r.millis} ms)\n       {why}"
+  | &r.outcome is Outcome::ExpectedFail c why   = "XFAIL  {r.id}  (change {c}: {why})"
+  | &r.outcome is Outcome::UnexpectedPass c     = "XPASS  {r.id}  (change {c} is not implemented, yet this passes: the scenario proves nothing)"
+
+@derive Debug Clone Copy PartialEq Eq Default
+pub data Tally
+  pub passed     usize
+  pub failed     usize
+  pub expected   usize
+  pub unexpected usize
+
+pub tally : &[ScenarioResult] -> Tally
+tally results =
+  n = \want -> (results.iter ().filter (\r -> kind_of (&r.outcome) == want)).count ()
+  Tally {
+    passed = n 0,
+    failed = n 1,
+    expected = n 2,
+    unexpected = n 3,
+  }
+
+kind_of : &Outcome -> u8
+kind_of o =
+  | o is Outcome::Passed             = 0
+  | o is Outcome::Failed _           = 1
+  | o is Outcome::ExpectedFail _ _   = 2
+  | o is Outcome::UnexpectedPass _   = 3
+
+-- The per-scenario lines and the summary.
+pub run_report : &[ScenarioResult] -> String
+run_report results =
+  lines = (results.iter ().map (\r -> "{result_line r}\n")).collect () : String
+  t = tally results
+  "{lines}{results.len ()} scenarios: {t.passed} passed, {t.failed} failed, {t.expected} expected-fail, {t.unexpected} unexpected pass\n"
+
+-- Everything that fails the run, one line each. Coverage counts only when the
+-- whole tree ran (no filter).
+pub gaps : &[String] -> &[ScenarioResult] -> &Coverage -> bool -> Vec String
+gaps problems results cov whole =
+  mut out = (problems.iter ().map (\p -> "problem: {p}")).collect () : Vec String
+  out.extend ((results.iter ().filter (\r -> kind_of (&r.outcome) == 1)).map (\r -> "failed: {r.id}"))
+  out.extend ((results.iter ().filter (\r -> kind_of (&r.outcome) == 3)).map (\r -> "unexpected pass: {r.id}"))
+  | whole =
+    out.extend (cov.gaps.iter ().map (\t -> "not covered: {target_line t}"))
+    out
+  | _     = out
+
+-- The whole report: problems, scenarios, coverage, and the verdict.
+pub full_report : &[String] -> &[ScenarioResult] -> &Coverage -> bool -> String
+full_report problems results cov whole =
+  probs = (problems.iter ().map (\p -> "problem: {p}\n")).collect () : String
+  verdict = verdict_line (&gaps problems results cov whole)
+  covered = covered_line cov whole
+  "{probs}{run_report results}{covered}{verdict}"
+
+verdict_line : &[String] -> String
+verdict_line gs =
+  | gs.is_empty () = "ok\n".to_string ()
+  | _              = "gaps: {gs.len ()}\n"
+
+-- XML text, escaped.
+pub escape : &str -> String
+escape s = (s.chars ().map escaped).collect ()
+
+escaped : char -> String
+escaped c =
+  | c == '&'  = "&amp;".to_string ()
+  | c == '<'  = "&lt;".to_string ()
+  | c == '>'  = "&gt;".to_string ()
+  | c == '"'  = "&quot;".to_string ()
+  | c == '\'' = "&apos;".to_string ()
+  | _         = c.to_string ()
+
+seconds : u64 -> String
+seconds ms = "{ms / 1000}.{ms % 1000 | 03}"
+
+testcase : &ScenarioResult -> String
+testcase r =
+  head = "    <testcase classname=\"{escape (&r.feature)}.{escape (&r.rule)}\" name=\"{escape (&r.id)}\" time=\"{seconds r.millis}\""
+  | &r.outcome is Outcome::Passed             = "{head}/>\n"
+  | &r.outcome is Outcome::Failed why         = "{head}>\n      <failure message=\"{escape why}\"/>\n    </testcase>\n"
+  | &r.outcome is Outcome::ExpectedFail c why = "{head}>\n      <skipped message=\"expected fail (change {escape c}): {escape why}\"/>\n    </testcase>\n"
+  | &r.outcome is Outcome::UnexpectedPass c   = "{head}>\n      <failure message=\"unexpected pass: change {escape c} is not implemented\"/>\n    </testcase>\n"
+
+gapcase : &str -> &str -> String
+gapcase suite name = "    <testcase classname=\"{suite}\" name=\"{escape name}\" time=\"0.000\">\n      <failure message=\"{escape name}\"/>\n    </testcase>\n"
+
+-- The JUnit XML: the scenarios as one suite, and the problems and coverage gaps as another.
+pub junit : &[String] -> &[ScenarioResult] -> &Coverage -> bool -> String
+junit problems results cov whole =
+  t = tally results
+  cases = (results.iter ().map testcase).collect () : String
+  time = seconds $ (results.iter ().map (\r -> r.millis)).sum ()
+  scen = "  <testsuite name=\"scenarios\" tests=\"{results.len ()}\" failures=\"{t.failed + t.unexpected}\" skipped=\"{t.expected}\" time=\"{time}\">\n{cases}  </testsuite>\n"
+  open = open_targets cov whole
+  checks = ((problems.iter ().map (\p -> gapcase "problems" p)).chain (open.iter ().map (\g -> gapcase "coverage" g))).collect () : String
+  n = problems.len () + open.len ()
+  model = "  <testsuite name=\"model\" tests=\"{n}\" failures=\"{n}\" skipped=\"0\" time=\"0.000\">\n{checks}  </testsuite>\n"
+  "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"vbdd\">\n{scen}{model}</testsuites>\n"
+
+covered_line : &Coverage -> bool -> String
+covered_line cov whole =
+  | whole = coverage_report cov
+  | _     = "coverage: not counted (a filtered run)\n".to_string ()
+
+open_targets : &Coverage -> bool -> Vec String
+open_targets cov whole =
+  | whole = (cov.gaps.iter ().map target_line).collect ()
+  | _     = Vec::new ()
+
+@cfg test
+import crate::coverage::coverage
+@cfg test
+import crate::model::{handler, model_of}
+@cfg test
+import crate::tree::hit
+
+@cfg test
+result : &str -> Outcome -> u64 -> ScenarioResult
+result id outcome millis = ScenarioResult {
+  id = id.to_string (),
+  feature = "f".to_string (),
+  rule = "r<&>".to_string (),
+  title = "S".to_string (),
+  outcome,
+  millis,
+  hits = [hit "a"].to_vec (),
+  frames = Vec::new (),
+}
+
+@cfg test
+mixed : Vec ScenarioResult
+mixed = [result "f/r/ok" Outcome::Passed 1500, result "f/r/bad" (Outcome::Failed ("then: \"x\" <no>".to_string ())) 2, result "f/r/x" (Outcome::ExpectedFail ("0002-c".to_string ()) ("not yet".to_string ())) 3, result "f/r/up" (Outcome::UnexpectedPass ("0003-d".to_string ())) 4].to_vec ()
+
+test "each outcome has its line"
+  rs = mixed ()
+  assert! \-> result_line (&rs[0]) == "PASS   f/r/ok  (1500 ms)"
+  assert! \-> result_line (&rs[1]) == "FAIL   f/r/bad  (2 ms)\n       then: \"x\" <no>"
+  assert! \-> result_line (&rs[2]) == "XFAIL  f/r/x  (change 0002-c: not yet)"
+  assert! \-> result_line (&rs[3]) == "XPASS  f/r/up  (change 0003-d is not implemented, yet this passes: the scenario proves nothing)"
+
+test "the tally counts each outcome"
+  assert! \-> tally (&mixed ()) == Tally {
+    passed = 1,
+    failed = 1,
+    expected = 1,
+    unexpected = 1,
+  }
+  assert! \-> (run_report (&mixed ())).ends_with "4 scenarios: 1 passed, 1 failed, 1 expected-fail, 1 unexpected pass\n"
+
+test "gaps: problems, failures, unexpected passes, and coverage on a whole run"
+  m = model_of $ [handler "a" "s", handler "b" "s"].to_vec ()
+  rs = mixed ()
+  cov = coverage (&m) (&rs)
+  whole = gaps (&["dup".to_string ()]) (&rs) (&cov) true
+  assert! \-> whole == (["problem: dup", "failed: f/r/bad", "unexpected pass: f/r/up", "not covered: handler b"].map (\s -> s.to_string ())).to_vec ()
+  part = gaps (&Vec::new ()) (&rs) (&cov) false
+  assert! \-> part.len () == 2
+
+test "the full report ends with its verdict"
+  m = model_of $ [handler "a" "s"].to_vec ()
+  ok = [result "f/r/ok" Outcome::Passed 1].to_vec ()
+  cov = coverage (&m) (&ok)
+  assert! \-> (full_report (&Vec::new ()) (&ok) (&cov) true).ends_with "coverage: 1/1  100.0%\n  handler    1/1  100.0%\nok\n"
+  filtered = full_report (&["p".to_string ()]) (&ok) (&cov) false
+  assert! \-> filtered.starts_with "problem: p\n"
+  assert! \-> filtered.ends_with "coverage: not counted (a filtered run)\ngaps: 1\n"
+
+test "XML text is escaped"
+  assert! \-> escape "a<b>&\"c'" == "a&lt;b&gt;&amp;&quot;c&apos;"
+
+test "the JUnit file has the scenarios and the gaps"
+  m = model_of $ [handler "a" "s", handler "b" "s"].to_vec ()
+  rs = mixed ()
+  cov = coverage (&m) (&rs)
+  x = junit (&["dup <id>".to_string ()]) (&rs) (&cov) true
+  assert! \-> x.starts_with "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"vbdd\">\n  <testsuite name=\"scenarios\" tests=\"4\" failures=\"2\" skipped=\"1\" time=\"1.509\">\n"
+  assert! \-> x.contains "    <testcase classname=\"f.r&lt;&amp;&gt;\" name=\"f/r/ok\" time=\"1.500\"/>\n"
+  assert! \-> x.contains "<failure message=\"then: &quot;x&quot; &lt;no&gt;\"/>"
+  assert! \-> x.contains "<skipped message=\"expected fail (change 0002-c): not yet\"/>"
+  assert! \-> x.contains "<failure message=\"unexpected pass: change 0003-d is not implemented\"/>"
+  assert! \-> x.contains "  <testsuite name=\"model\" tests=\"2\" failures=\"2\" skipped=\"0\" time=\"0.000\">\n"
+  assert! \-> x.contains "<testcase classname=\"problems\" name=\"dup &lt;id&gt;\""
+  assert! \-> x.contains "<testcase classname=\"coverage\" name=\"handler b\""
+  assert! \-> x.ends_with "</testsuites>\n"
+  part = junit (&Vec::new ()) (&rs) (&cov) false
+  assert! \-> part.contains "<testsuite name=\"model\" tests=\"0\""

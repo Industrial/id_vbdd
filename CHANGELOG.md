@@ -1,0 +1,18 @@
+# Changelog
+
+## 0.1.0
+
+The BDD tree's library and runner, in Voltaic on id_effect:
+
+- The interaction model (`handler`, `event`, `timer`, `animation`, `cli`; states; keyframes) and its lint
+  against the ids a source scan finds.
+- Feature → Rule → Scenario → typed steps (`given`, `when` naming model ids, `then` with a query and an
+  expectation, keyframe assertions); scenario ids `feature/rule/slug`.
+- Change files (`proposed`, `accepted`, `implemented`): expected-fail while pending, an unexpected pass
+  is an error; `change new` and `change status`.
+- The Driver capability (`start`, `stop`, `act`, `query`, `advance`, `snapshot`) and its factory; the
+  `--test-driver` JSON protocol; an in-memory demo app and driver.
+- The runner: scenarios side by side on fresh drivers; per-scenario report; coverage of (entry, state)
+  pairs and keyframes; JUnit XML; a non-zero exit on any gap.
+- `vbdd run | coverage | change new | change status | tree`.
+- Unit coverage of 99.4% of lines, gated at 95%.

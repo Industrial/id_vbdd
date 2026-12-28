@@ -1,0 +1,32 @@
+{
+  description = "id_vbdd: behaviour-driven tests as typed Voltaic values, with a parallel runner, change files and model coverage";
+
+  # Consumers set `inputs.nixpkgs.follows`, so this pin only matters for
+  # building the repository on its own. The flake takes nothing from devenv:
+  # devenv.nix is the development environment, this file is what consumers get.
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = {
+    self,
+    nixpkgs,
+  }: let
+    systems = ["x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin"];
+    forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+  in {
+    packages = forAllSystems (pkgs: rec {
+      id_vbdd = pkgs.callPackage ./nix/package.nix {};
+      default = id_vbdd;
+    });
+
+    overlays.default = final: _prev: {
+      id_vbdd = final.callPackage ./nix/package.nix {};
+    };
+
+    checks = forAllSystems (pkgs: {
+      # The package builds with its tests on (nix/package.nix: doCheck).
+      package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+    });
+
+    formatter = forAllSystems (pkgs: pkgs.alejandra);
+  };
+}
