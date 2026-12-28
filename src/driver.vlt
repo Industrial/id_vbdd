@@ -112,10 +112,15 @@ pub class Driver
 pub newtype Drive = Drive
   pub inner (Arc (dyn Driver + Send + Sync))
 
--- Where drivers come from: a fresh one per scenario, and how many may run at once.
+-- Where drivers come from: a fresh one per scenario, how many may run at once,
+-- and how long (ms) a failing `then` is asked again before it fails: an app
+-- that changes on its own (a daemon, sources in real time) answers a little
+-- after the act that caused it. 0 (the default) asks once.
 pub class DriverFactory
   open : &Self -> Effect Drive DriverError
   parallel : &Self -> usize
+  patience : &Self -> u64
+  patience it = 0
 
 @derive Clone
 pub newtype Drivers = Drivers

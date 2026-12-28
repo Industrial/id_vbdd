@@ -9,15 +9,22 @@
 --   must pass,   it failed  -> Failed (the step and why)
 --   expect-fail, it failed  -> ExpectedFail (fine: the work is not done)
 --   expect-fail, it passed  -> UnexpectedPass (an error: the test proves nothing)
+--
+-- A `then` whose query fails, or whose answer does not satisfy it, is asked
+-- again every POLL_MS until the factory's patience has run out; the last
+-- answer decides. With no patience (the default) it is asked once.
 
 import std::sync::Arc
-import std::time::Instant
+import std::time::{Duration, Instant}
 
-import id_effect::{Concurrency, Effect, Need, Never, all, fail, for_each_par, need, succeed, suspend}
+import id_effect::{Concurrency, Effect, Need, Never, Schedule, all, fail, for_each_par, need, succeed, suspend}
 
 import crate::driver::{Drive, Driver, DriverError, Drivers, Fixture, Mode, RunnerEnv, check}
 import crate::suite::Planned
-import crate::tree::{Action, Hit, Keyframe, Step, fixture_of, frames_of, hits_of, step_line}
+import crate::tree::{Action, Expect, Hit, Keyframe, Query, Step, fixture_of, frames_of, hits_of, step_line}
+
+-- How often a `then` is asked again while the factory's patience lasts.
+pub const POLL_MS : u64 = 100
 
 @derive Debug Clone PartialEq Eq
 pub data Outcome
@@ -79,13 +86,24 @@ act_on d a =
   | _                       = d.act a
 
 -- One step. Its failure is the step's line and why.
-step_on : Dyn -> Step -> Effect () String
-step_on d st =
+step_on : Dyn -> u64 -> Step -> Effect () String
+step_on d patience st =
   line = step_line (&st)
   | st is Step::Given _    = succeed UNIT
   | st is Step::Setup a    = (act_on (&d) a).map_err (move \e -> "{line}: {e}")
   | st is Step::When _ a   = (act_on (&d) a).map_err (move \e -> "{line}: {e}")
-  | st is Step::Then q e _ = ((d.query q).map_err (\e -> e.to_string ())).flat_map (move \ans -> verdict line (check (&ans) (&e)))
+  | st is Step::Then q e _ = asked d q e line patience
+
+-- A `then`, asked once, or again every POLL_MS while the patience lasts.
+pub asked : Dyn -> Query -> Expect -> String -> u64 -> Effect () String
+asked d q e line patience =
+  | patience == 0 = ask d q e line
+  | _             = Effect::retry (move \-> ask (Arc::clone (&d)) (q.clone ()) (e.clone ()) (line.clone ())) ((Schedule::spaced (Duration::from_millis POLL_MS)).intersect (Schedule::recurs (patience.div_ceil POLL_MS)))
+
+ask : Dyn -> Query -> Expect -> String -> Effect () String
+ask d q e line =
+  why = line.clone ()
+  ((d.query q).map_err (move \err -> "{why}: {err}")).flat_map (move \ans -> verdict line (check (&ans) (&e)))
 
 verdict : String -> Result () String -> Effect () String
 verdict line checked =
@@ -94,8 +112,12 @@ verdict line checked =
 
 -- The steps in order; the first failure ends them.
 pub steps_on : Dyn -> Vec Step -> Effect () String
-steps_on d steps =
-  each = (steps.into_iter ().map (\st -> step_on (Arc::clone (&d)) st)).collect () : Vec (Effect () String)
+steps_on d steps = steps_within d 0 steps
+
+-- The same, each `then` asked again while the patience (ms) lasts.
+pub steps_within : Dyn -> u64 -> Vec Step -> Effect () String
+steps_within d patience steps =
+  each = (steps.into_iter ().map (\st -> step_on (Arc::clone (&d)) patience st)).collect () : Vec (Effect () String)
   (all each Concurrency::Sequential).map (\_ -> UNIT)
 
 -- What an effect failed with, as a value.
@@ -104,11 +126,15 @@ settle eff = (eff.map (\_ -> None)).catch (\e -> succeed $ Some e)
 
 -- Start, the steps, then stop whatever happened. The first failure wins.
 pub session : Dyn -> Fixture -> Vec Step -> Effect (Option String) Never
-session d fixture steps =
+session d fixture steps = session_within d 0 fixture steps
+
+-- The same, each `then` asked again while the patience (ms) lasts.
+pub session_within : Dyn -> u64 -> Fixture -> Vec Step -> Effect (Option String) Never
+session_within d patience fixture steps =
   runner = Arc::clone $ &d
   stopper = Arc::clone $ &d
   started = (d.start fixture).map_err (\e -> "start: {e}")
-  ran = settle $ started.flat_map (move \_ -> steps_on runner steps)
+  ran = settle $ started.flat_map (move \_ -> steps_within runner patience steps)
   ran.flat_map (move \first -> stopped stopper first)
 
 stopped : Dyn -> Option String -> Effect (Option String) Never
@@ -126,12 +152,13 @@ timed t0 f mode p =
   }
   steps = p.placed.scenario.steps.clone ()
   opened = ((f.inner.open ()).map Ok).catch (\e -> succeed $ Err "open: {e}") : Effect (Result Drive String) Never
-  ran = opened.flat_map (move \d -> on_driver d fixture steps)
+  patience = f.inner.patience ()
+  ran = opened.flat_map (move \d -> on_driver d patience fixture steps)
   ran.map (move \failure -> result_of (&p) failure (millis_since t0))
 
-on_driver : Result Drive String -> Fixture -> Vec Step -> Effect (Option String) Never
-on_driver d fixture steps =
-  | d is Ok drive = session drive.inner fixture steps
+on_driver : Result Drive String -> u64 -> Fixture -> Vec Step -> Effect (Option String) Never
+on_driver d patience fixture steps =
+  | d is Ok drive = session_within drive.inner patience fixture steps
   | d is Err why  = succeed $ Some why
 
 millis_since : Instant -> u64
@@ -163,7 +190,7 @@ import crate::driver::{Answer, DriverFactory, driver_error, runner_env}
 @cfg test
 import crate::suite::{plan, suite}
 @cfg test
-import crate::tree::{Feature, Query, click, dump, feature, given_fixture, rule, scenario, snapshot, text, then, when}
+import crate::tree::{Feature, click, contains, dump, feature, given_fixture, rule, scenario, snapshot, text, then, when}
 @cfg test
 import crate::change::{adds, proposed}
 @cfg test
@@ -266,7 +293,7 @@ test "a driver error fails the step that met it"
   pic = run_one (crate::demo::drivers ()) ([crate::tree::given_act (snapshot "/x.png")].to_vec ()) (Vec::new ())
   assert! \-> pic == Outcome::Failed ("given snapshot /x.png: the demo app has no pixels to write to /x.png".to_string ())
   q = run_one (crate::demo::drivers ()) ([then (crate::tree::graph (&["x"])) (text "#a" "b")].to_vec ()) (Vec::new ())
-  assert! \-> q == Outcome::Failed ("the demo app has no graph".to_string ())
+  assert! \-> q == Outcome::Failed ("then graph x: #a has text \"b\": the demo app has no graph".to_string ())
 
 test "an unknown fixture fails the start"
   o = run_one (crate::demo::drivers ()) ([given_fixture "nope"].to_vec ()) (Vec::new ())
@@ -308,3 +335,76 @@ test "steps run on one driver in order"
   steps = [when "counter.inc" (click "#inc"), when "counter.inc" (click "#inc"), then dump (text "#count" "2")].to_vec ()
   exit = run_test $ session d fixture steps
   assert! \-> matches!(exit, Exit::Success(None))
+
+-- A driver whose app is slow: its n-th query answers "n", and the query
+-- before the first answer fails (the app is not up yet).
+@cfg test
+data SlowDriver
+  asked (Arc (Mutex u64))
+
+@cfg test
+instance Driver SlowDriver
+  start : &Self -> Fixture -> Effect () DriverError
+  start it _fixture = succeed UNIT
+  stop : &Self -> Effect () DriverError
+  stop it = succeed UNIT
+  act : &Self -> Action -> Effect () DriverError
+  act it _a = succeed UNIT
+  query : &Self -> Query -> Effect Answer DriverError
+  query it _q =
+    n = slow_count (&it.asked)
+    | n == 1 = fail $ driver_error "not up yet"
+    | _      = succeed $ crate::driver::text_answer (&"{n}")
+  advance : &Self -> u64 -> Effect () DriverError
+  advance it _ms = succeed UNIT
+  snapshot : &Self -> String -> Effect () DriverError
+  snapshot it _path = succeed UNIT
+
+@cfg test
+slow_count : &Arc (Mutex u64) -> u64
+slow_count asked = rust
+  let mut n = asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+  *n += 1;
+  *n
+
+@cfg test
+data SlowFactory
+  patience u64
+
+@cfg test
+instance DriverFactory SlowFactory
+  open : &Self -> Effect Drive DriverError
+  open it = succeed (Drive {
+    inner = Arc::new (SlowDriver {
+      asked = Arc::new $ Mutex::new 0,
+    }),
+  })
+  parallel : &Self -> usize
+  parallel it = 1
+  patience : &Self -> u64
+  patience it = it.patience
+
+@cfg test
+slow : u64 -> Drivers
+slow patience = Drivers {
+  inner = Arc::new (SlowFactory {
+    patience,
+  }),
+}
+
+test "a factory asks once unless it says otherwise"
+  assert! \-> (crate::demo::drivers ()).inner.patience () == 0
+  assert! \-> (stub true).inner.patience () == 0
+  assert! \-> (slow 250).inner.patience () == 250
+
+test "a then is asked again while the factory's patience lasts"
+  o = run_one (slow 1000) ([then dump (contains "4")].to_vec ()) (Vec::new ())
+  assert! \-> o == Outcome::Passed
+
+test "without patience a then is asked once"
+  o = run_one (slow 0) ([then dump (contains "4")].to_vec ()) (Vec::new ())
+  assert! \-> o == Outcome::Failed ("then dump: contains \"4\": not up yet".to_string ())
+
+test "when the patience runs out, the last answer decides"
+  o = run_one (slow 250) ([then dump (contains "99")].to_vec ()) (Vec::new ())
+  assert! \-> o == Outcome::Failed ("then dump: contains \"99\": expected the text to contain \"99\", got \"4\"".to_string ())
