@@ -23,18 +23,27 @@ other's latest releases by [equilibrium](https://github.com/Industrial/equilibri
 | `src/demo.vlt` | A tiny app with an in-memory Driver and its suite (tests, the bare `vbdd`) |
 | `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, and the entry point |
 | `build.rs` | Compiles `src/*.vlt` into `OUT_DIR` with `voltaic-driver` |
-| `bin/coverage` | Line coverage of the generated Rust per `.vlt`, gated at 95% |
+| `coverage.toml` | `min = N`, the coverage gate's minimum; nothing else is allowed in it |
 
 ## Commands
 
 Run everything through devenv; nothing else is assumed on PATH.
 
 ```sh
-devenv shell -- check       # fmt, clippy -D warnings, tests under the coverage gate, cargo package
-devenv shell -- coverage    # the tests under coverage, a table per .vlt
+devenv shell -- check       # fmt, clippy -D warnings, tests, cargo package
+devenv shell -- coverage    # cargo llvm-cov, then id_vcov check against coverage.toml
 devenv shell -- check-nix   # alejandra, nix flake check
 devenv test                 # both: the CI gate
 ```
+
+## Coverage
+
+Line coverage of the `.vlt` source is gated in CI (the `coverage` job, run by
+[id_vcov](https://github.com/Industrial/id_vcov) at the pin of flake.nix's
+`id_vcov` input) at the ratchet value in `coverage.toml` (`min = N`, nothing else).
+There are no exclusions and none may be added: no ignore comments, no exclude list,
+no path filter. A path without a test seam gets a capability with a live and an
+in-memory implementation, not an exception. The value may only rise.
 
 ## Rules
 
@@ -43,7 +52,7 @@ devenv test                 # both: the CI gate
 - The interfaces in DESIGN §1–§2 of the BDD plan (model, tree, change files, the Driver capability, the
   `--test-driver` protocol) are shared with other repositories: change them only deliberately, and
   record why.
-- Unit coverage stays at 95% or more (`bin/coverage`). Behaviour changes need a test in the `.vlt` they
+- Unit coverage stays at 95% or more (`coverage.toml`). Behaviour changes need a test in the `.vlt` they
   touch.
 - Voltaic and id_effect are pinned exactly (`=x.y.z`). `Cargo.lock` is committed and is what Nix builds
   from; never hand-edit it.

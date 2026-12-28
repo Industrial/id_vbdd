@@ -122,17 +122,19 @@ own lint (missing and stale entries).
 
 ## Unit coverage
 
-`devenv shell -- coverage` (`bin/coverage`, shared with the other id_v repositories) runs the tests under
-cargo-llvm-cov with its default filename filter off, because Voltaic's generated Rust lives in the target
-directory. Each generated `OUT_DIR/X.rs` counts as `src/X.vlt`, `#[cfg(test)]` items are left out, and the
-run fails under **95%** of lines. The table is written to `target/coverage/table.md` and shown in CI's job
-summary. At 0.1.0 it is 99.4% (1493 of 1502 lines); what is left is `main.rs` and the two lines that read
-the process's own arguments.
+`devenv shell -- coverage` runs the tests under cargo-llvm-cov with its default filename filter off,
+because Voltaic's generated Rust lives in the target directory, and hands the lcov to
+[id_vcov](https://github.com/Industrial/id_vcov), shared with the other id_v repositories. id_vcov puts
+each generated line back on its `.vlt` line through Voltaic's source map, leaves test code out, counts a
+`.vlt` line only when every generated line behind it ran, and fails under `min` in `coverage.toml`
+(**95%**; nothing can be excluded). The table is shown in CI's job summary. It is 98.6% (669 of 678
+lines); what is left is `main.rs`, the lines that read the process's own arguments, and
+`runner::steps_on`, which nothing calls yet.
 
 ## Development
 
 ```sh
-devenv shell -- check       # fmt, clippy -D warnings, tests under the coverage gate, cargo package
+devenv shell -- check       # fmt, clippy -D warnings, tests, cargo package
 devenv shell -- check-nix   # alejandra, nix flake check
 devenv test                 # both: the CI gate
 ```
