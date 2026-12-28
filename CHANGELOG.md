@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- A factory's `patience` (ms, default 0): the runner asks a failing `then` again every 100 ms until it
+  runs out, and the last answer decides, for apps that answer a little after the act (a daemon, sources
+  in real time). Existing factories compile and behave as before.
+- A query's failure carries its step's line, like every other step failure.
+
 ## 0.1.0
 
 The BDD tree's library and runner, in Voltaic on id_effect:
