@@ -1,0 +1,443 @@
+-- The unit layer: scenarios over a typed world, run in-process by libtest, with no id_effect.
+--
+-- A spec file `spec/unit/<m>.vlt` is compiled inside src module `m` under `cfg(test)` by
+-- `id_vbdd::module!`, so it reaches m's private items with `import super::{…}`. The world is a
+-- plain record `W` (Debug, Clone, Default); every scenario starts from `W::default ()` and its
+-- steps thread it: `having` sets the scene, `when` acts (the one step that calls the code under
+-- test), `then` checks. `module!` adds `having`/`when`/`when_try`/`then` typed to `W`, so the
+-- spec's lambdas need no annotations:
+--
+--   import super::{parse}
+--
+--   @derive Debug Clone Default
+--   pub data W
+--     pub text String
+--     pub got  (Option (Result u32 String))
+--
+--   pub suite : Suite W
+--   suite = feature "parse" "Numbers from text" ([
+--     rule "ok" "digits parse" ([
+--       outline "digits" "the number is the digits'" ([("7", 7), ("42", 42)]) (\row -> [
+--         having "the text" (move \w -> W { text = row.0.to_string (), ...w }),
+--         when "it is parsed" (\w -> W { got = Some (parse (&w.text)), ...w }),
+--         then "it is the row's number" (move \w -> eq (w.got.clone ()) (Some (Ok row.1)))
+--       ]),
+--     ]),
+--     scenario "word" "a word is refused" ([
+--       having "a word" (\w -> W { text = "seven".to_string (), ...w }),
+--       when "it is parsed" (\w -> W { got = Some (parse (&w.text)), ...w }),
+--       then "it says why" (\w -> err_has (&w.got.clone ().unwrap ()) "not a number")
+--     ]),
+--   ])
+--
+-- Ids are `feature/rule/slug`; an outline's rows are `slug#1`, `slug#2`, …
+
+import std::panic::{AssertUnwindSafe, catch_unwind}
+
+-- | Why a check failed: what it expected and what it found (as Debug text), and a note.
+@derive Debug Clone PartialEq Eq Default
+pub data Failure
+  -- | What the check expected.
+  pub expected String
+  -- | What there was instead.
+  pub actual String
+  -- | Which check failed and why, or the scenario's own message.
+  pub note String
+
+-- | A `then`'s verdict: `Ok ()`, or the failure.
+pub type Check = Result () Failure
+
+-- | One step of a scenario over the world `w`.
+pub data Step
+  -- | Sets the scene: the next world from this one.
+  = Having String (Box (dyn Fn(w) -> w))
+  -- | Acts on the code under test: the next world from this one.
+  | When String (Box (dyn Fn(w) -> w))
+  -- | Acts, and may fail with a reason, which fails the scenario.
+  | WhenTry String (Box (dyn Fn(w) -> Result w String))
+  -- | Checks the world.
+  | Then String (Box (dyn Fn(&w) -> Check))
+
+-- | A scenario: its slug, its title and its steps, in order.
+pub data Scenario
+  -- | The last part of the scenario's id.
+  pub slug String
+  -- | What the scenario shows, in words.
+  pub title String
+  -- | The steps, run in order on one world.
+  pub steps (Vec (Step w))
+
+-- | A part of a feature: a scenario, an outline's rows, or a rule and its parts.
+pub data Node
+  -- | One scenario.
+  = One (Scenario w)
+  -- | An outline: one scenario per example row.
+  | Rows (Vec (Scenario w))
+  -- | A rule: its slug, its title and its parts.
+  | Group String String (Vec (Node w))
+
+-- | A feature: the scenarios one module's `scenarios` test runs.
+pub data Suite
+  -- | The first part of every id in the feature.
+  pub slug String
+  -- | What the feature is, in words.
+  pub title String
+  -- | Its rules and scenarios.
+  pub nodes (Vec (Node w))
+
+-- | A step that sets the scene. `module!` shadows it with one typed to the spec's `W`.
+pub having : given <W> &str -> (impl 'static + Fn(W) -> W) -> Step W
+having title f = Having (title.to_string ()) (Box::new f)
+
+-- | A step that acts on the code under test.
+pub when : given <W> &str -> (impl 'static + Fn(W) -> W) -> Step W
+when title f = When (title.to_string ()) (Box::new f)
+
+-- | A step that acts and may fail: an `Err` fails the scenario with its reason.
+pub when_try : given <W> &str -> (impl 'static + Fn(W) -> Result W String) -> Step W
+when_try title f = WhenTry (title.to_string ()) (Box::new f)
+
+-- | A step that checks the world.
+pub then : given <W> &str -> (impl 'static + Fn(&W) -> Check) -> Step W
+then title f = Then (title.to_string ()) (Box::new f)
+
+-- | A scenario: a slug, a title and its steps.
+pub scenario : given <W, const N: usize> &str -> &str -> [Step W; N] -> Node W
+scenario slug title steps = One (Scenario {
+  slug = slug.to_string (),
+  title = title.to_string (),
+  steps = Vec::from steps,
+})
+
+-- | A rule: a slug, a title and its scenarios (and outlines, and rules).
+pub rule : given <W, const N: usize> &str -> &str -> [Node W; N] -> Node W
+rule slug title nodes = Group (slug.to_string ()) (title.to_string ()) (Vec::from nodes)
+
+-- | A feature: a slug, a title and its rules and scenarios.
+pub feature : given <W, const N: usize> &str -> &str -> [Node W; N] -> Suite W
+feature slug title nodes = Suite {
+  slug = slug.to_string (),
+  title = title.to_string (),
+  nodes = Vec::from nodes,
+}
+
+-- | An outline: one scenario per typed example row, `slug#1`, `slug#2`, …, titled with the row's Debug.
+pub outline : given <W, R: std::fmt::Debug, const N: usize, const M: usize> &str -> &str -> [R; N] -> (impl Fn(R) -> [Step W; M]) -> Node W
+outline slug title rows steps = Rows ((rows.into_iter ().enumerate ().map (\p -> example (row_slug slug "{p.0 + 1}") title p.1 (&steps))).collect ())
+
+-- | An outline whose rows have names: `slug#name`.
+pub outline_named : given <W, R: std::fmt::Debug, const N: usize, const M: usize> &str -> &str -> [(&str, R); N] -> (impl Fn(R) -> [Step W; M]) -> Node W
+outline_named slug title rows steps = Rows ((rows.into_iter ().map (\p -> example (row_slug slug (p.0.to_string ())) title p.1 (&steps))).collect ())
+
+-- An outline row's slug: `slug#name`.
+row_slug : &str -> String -> String
+row_slug slug name = "{slug}#" + &name
+
+example : given <W, R: std::fmt::Debug, F: Fn(R) -> [Step<W>; M], const M: usize> String -> &str -> R -> &F -> Scenario W
+example slug title row steps =
+  shown = "{title}: {row:?}"
+  Scenario { slug, title = shown, steps = Vec::from (steps row) }
+
+-- Checks. Each compares by `PartialEq` and shows values by `Debug`.
+
+failed : String -> String -> &str -> Check
+failed expected actual note = Err (Failure { expected, actual, note = note.to_string () })
+
+-- | The value is the expected one: `eq actual expected`.
+pub eq : given <T: PartialEq + std::fmt::Debug> T -> T -> Check
+eq actual expected
+  | actual == expected = Ok ()
+  | _                  = failed "{expected:?}" "{actual:?}" ""
+
+-- | The value is not that one.
+pub ne : given <T: PartialEq + std::fmt::Debug> T -> T -> Check
+ne actual other
+  | actual != other = Ok ()
+  | _               = failed "anything but {other:?}" "{actual:?}" ""
+
+-- | It holds.
+pub is_true : bool -> Check
+is_true b
+  | b = Ok ()
+  | _ = failed ("true".to_string ()) ("false".to_string ()) ""
+
+-- | It does not hold.
+pub is_false : bool -> Check
+is_false b
+  | !b = Ok ()
+  | _  = failed ("false".to_string ()) ("true".to_string ()) ""
+
+-- | The result is `Ok`.
+pub ok : given <T: std::fmt::Debug, E: std::fmt::Debug> &Result T E -> Check
+ok r
+  | r.is_ok () = Ok ()
+  | _          = failed ("Ok(_)".to_string ()) "{r:?}" ""
+
+-- | The result is `Err`.
+pub err : given <T: std::fmt::Debug, E: std::fmt::Debug> &Result T E -> Check
+err r
+  | r.is_err () = Ok ()
+  | _           = failed ("Err(_)".to_string ()) "{r:?}" ""
+
+-- | The result is an `Err` whose text contains this.
+pub err_has : given <T: std::fmt::Debug, E: std::fmt::Display + std::fmt::Debug> &Result T E -> &str -> Check
+err_has r needle
+  | r is Err e = text_has "{e}" needle
+  | _          = failed "an error containing {needle:?}" "{r:?}" ""
+
+text_has : String -> &str -> Check
+text_has text needle
+  | text.contains needle = Ok ()
+  | _                    = failed "an error containing {needle:?}" "{text:?}" ""
+
+-- | The option is `Some`.
+pub some : given <T: std::fmt::Debug> &Option T -> Check
+some o
+  | o.is_some () = Ok ()
+  | _            = failed ("Some(_)".to_string ()) ("None".to_string ()) ""
+
+-- | The option is `None`.
+pub none : given <T: std::fmt::Debug> &Option T -> Check
+none o
+  | o.is_none () = Ok ()
+  | _            = failed ("None".to_string ()) "{o:?}" ""
+
+-- | The text contains this.
+pub contains : &str -> &str -> Check
+contains text needle
+  | text.contains needle = Ok ()
+  | _                    = failed "text containing {needle:?}" "{text:?}" ""
+
+-- | The text does not contain this.
+pub lacks : &str -> &str -> Check
+lacks text needle
+  | !text.contains needle = Ok ()
+  | _                     = failed "text without {needle:?}" "{text:?}" ""
+
+-- | The slice has this many items.
+pub len : given <T: std::fmt::Debug> &[T] -> usize -> Check
+len items n
+  | items.len () == n = Ok ()
+  | _                 = failed "{n} items" "{items.len ()} items: {items:?}" ""
+
+-- | The value satisfies the predicate, which `what` names: `matches (&w.n) "even" (\n -> *n % 2 == 0)`.
+pub matches : given <T: std::fmt::Debug> &T -> &str -> (impl Fn(&T) -> bool) -> Check
+matches value what pred
+  | pred value = Ok ()
+  | _          = failed (what.to_string ()) "{value:?}" ""
+
+-- | Every check passes; the failure lists each one that did not.
+pub all : given <const N: usize> [Check; N] -> Check
+all checks =
+  bad = (checks.into_iter ().filter_map (\c -> c.err ())).collect () : Vec Failure
+  expected = (bad.iter ().map (\f -> f.expected.clone ())).collect () : Vec String
+  actual = (bad.iter ().map (\f -> f.actual.clone ())).collect () : Vec String
+  | bad.is_empty () = Ok ()
+  | _               = failed (expected.join "; ") (actual.join "; ") (&"{bad.len ()} of {N} checks failed")
+
+-- | A failure with a message of the scenario's own.
+pub fail : &str -> Check
+fail note = failed (String::new ()) (String::new ()) note
+
+-- | A failure as its line says it.
+pub render : &Failure -> String
+render f
+  | f.expected.is_empty () && f.actual.is_empty () = f.note.clone ()
+  | f.note.is_empty ()                             = "expected {f.expected}, got {f.actual}"
+  | _                                              = "{f.note}: expected {f.expected}, got {f.actual}"
+
+-- Running.
+
+rust """
+  /// The message a caught panic carried, for the failure line.
+  fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+      if let Some(s) = payload.downcast_ref::<&str>() {
+          (*s).to_string()
+      } else if let Some(s) = payload.downcast_ref::<String>() {
+          s.clone()
+      } else {
+          "a panic with no message".to_string()
+      }
+  }
+"""
+
+-- The value of `f`, or what its panic said.
+caught : given <T> String -> (impl FnOnce() -> T) -> Result T String
+caught what f = (catch_unwind (AssertUnwindSafe f)).map_err (\e -> "{what}: panicked: {panic_text e}")
+
+rust """
+  /// One step on `w`: the next world, or why the step failed. A `match`, so a new kind of
+  /// step is a compile error here rather than an unreachable branch.
+  fn apply<W>(st: &Step<W>, w: W) -> Result<W, String> {
+      match st {
+          Having(t, f) => caught(format!("having {t}"), || f(w)),
+          When(t, f) => caught(format!("when {t}"), || f(w)),
+          WhenTry(t, f) => tried(t, caught(format!("when {t}"), || f(w))),
+          Then(t, f) => checked(t, f, w),
+      }
+  }
+"""
+
+tried : given <W> &String -> Result (Result W String) String -> Result W String
+tried t r = r.and_then (\inner -> inner.map_err (\m -> "when {t}: failed: {m}"))
+
+checked : given <W, F: ?Sized + Fn(&W) -> Check> &String -> &F -> W -> Result W String
+checked t f w =
+  verdict = (caught "then {t}" (\-> f (&w))).and_then (\v -> v.map_err (\fl -> "then {t}: {render (&fl)}"))
+  verdict.map (\_ -> w)
+
+-- | Runs one scenario from `W::default ()`: `Ok`, or the first failing step's line.
+pub run_scenario : given <W: Default> &Scenario W -> Result () String
+run_scenario s =
+  start : Result W String = Ok (W::default ())
+  (s.steps.iter ().fold start (\acc st -> acc.and_then (\w -> apply st w))).map (\_ -> ())
+
+-- | A scenario as run: its id, its title, and why it failed (`None`: it passed).
+@derive Debug Clone PartialEq Eq
+pub data Outcome
+  -- | `feature/rule/slug`.
+  pub id String
+  -- | The scenario's title.
+  pub title String
+  -- | The failing step's line, if one failed.
+  pub failure (Option String)
+
+-- | Runs the suite's scenarios whose ids `only` selects (see `glob`; `None`: all), in order.
+pub run : given <W: Default> &Suite W -> Option (&str) -> Vec Outcome
+run suite only = nodes_run (&suite.slug) (&suite.nodes) only
+
+nodes_run : given <W: Default> &str -> &[Node W] -> Option (&str) -> Vec Outcome
+nodes_run prefix nodes only = (nodes.iter ().flat_map (\n -> node_run prefix n only)).collect ()
+
+rust """
+  /// One part of a feature, run under `prefix`.
+  fn node_run<W: Default>(prefix: &str, node: &Node<W>, only: Option<&str>) -> Vec<Outcome> {
+      match node {
+          One(s) => scenarios_run(prefix, std::slice::from_ref(s), only),
+          Rows(ss) => scenarios_run(prefix, ss, only),
+          Group(slug, _, ns) => nodes_run(&format!("{prefix}/{slug}"), ns, only),
+      }
+  }
+"""
+
+scenarios_run : given <W: Default> &str -> &[Scenario W] -> Option (&str) -> Vec Outcome
+scenarios_run prefix ss only =
+  placed = ss.iter ().map (\s -> ("{prefix}/{s.slug}", s))
+  ((placed.filter (\p -> selected only (&p.0))).map (\p -> Outcome {
+    id = p.0.clone (),
+    title = p.1.title.clone (),
+    failure = (run_scenario p.1).err (),
+  })).collect ()
+
+selected : Option (&str) -> &str -> bool
+selected only id
+  | only is Some pat = glob pat id
+  | _                = true
+
+-- | Whether a `VBDD_SCENARIO` pattern selects an id: `*` matches any run of characters (`/`
+-- | included); without a `*` the pattern is the whole id, or a prefix that ends in `/`.
+pub glob : &str -> &str -> bool
+glob pat id
+  | !pat.contains '*' = pat == id || (pat.ends_with '/' && id.starts_with pat)
+  | _                 = wild ((pat.split '*').collect ()) id
+
+wild : Vec (&str) -> &str -> bool
+wild parts id =
+  first = parts[0]
+  last = parts[parts.len () - 1]
+  | id.len () < first.len () + last.len () || !(id.starts_with first) || !(id.ends_with last) = false
+  | _ = in_order (&parts[1..parts.len () - 1]) ((id.split_at (id.len () - last.len ())).0.split_at (first.len ())).1
+
+in_order : &[&str] -> &str -> bool
+in_order parts text = (parts.iter ().try_fold text (\rest p -> (rest.find p).map (\i -> (rest.split_at (i + p.len ())).1))).is_some ()
+
+-- | One line per outcome: `PASS id` or `FAIL id: why`.
+pub lines : &[Outcome] -> String
+lines outcomes = (outcomes.iter ().map (\o -> "{line o}\n")).collect ()
+
+line : &Outcome -> String
+line o
+  | &o.failure is Some why = "FAIL {o.id}: {why}"
+  | _                      = "PASS {o.id}"
+
+-- XML text, escaped.
+escape : &str -> String
+escape s = (s.chars ().map escaped).collect ()
+
+escaped : char -> String
+escaped c =
+  | c == '&'  = "&amp;".to_string ()
+  | c == '<'  = "&lt;".to_string ()
+  | c == '>'  = "&gt;".to_string ()
+  | c == '"'  = "&quot;".to_string ()
+  | c == '\'' = "&apos;".to_string ()
+  | _         = c.to_string ()
+
+testcase : &str -> &Outcome -> String
+testcase feature o =
+  head = "    <testcase classname=\"{escape feature}\" name=\"{escape (&o.id)}\""
+  | &o.failure is Some why = "{head}>\n      <failure message=\"{escape why}\"/>\n    </testcase>\n"
+  | _                      = "{head}/>\n"
+
+-- | The outcomes of one feature as a JUnit XML file.
+pub junit : &str -> &[Outcome] -> String
+junit feature outcomes =
+  failures = (outcomes.iter ().filter (\o -> o.failure.is_some ())).count ()
+  cases = (outcomes.iter ().map (\o -> testcase feature o)).collect () : String
+  "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"vbdd-unit\">\n  <testsuite name=\"{escape feature}\" tests=\"{outcomes.len ()}\" failures=\"{failures}\">\n{cases}  </testsuite>\n</testsuites>\n"
+
+-- | The JUnit file's name for a feature: `<dir>/<feature>.xml`, the slug's odd characters as `-`.
+pub junit_path : &str -> &str -> std::path::PathBuf
+junit_path dir feature =
+  name = (feature.chars ().map file_char).collect () : String
+  (std::path::Path::new dir).join "{name}.xml"
+
+file_char : char -> char
+file_char c
+  | c.is_ascii_alphanumeric () || c == '-' || c == '_' = c
+  | _                                                  = '-'
+
+-- | Writes a feature's JUnit file into `dir`, making the directory; the path written.
+pub write_junit : &str -> &str -> &[Outcome] -> Result std::path::PathBuf String
+write_junit dir feature outcomes =
+  path = junit_path dir feature
+  ((std::fs::create_dir_all dir).map_err (\e -> "cannot make {dir}: {e}"))?
+  ((std::fs::write (&path) (junit feature outcomes)).map_err (\e -> "cannot write {path.display ()}: {e}"))?
+  Ok path
+
+-- | What `check` does, without the environment: the suite's scenarios that `only` selects run,
+-- | and with `junit_dir` a JUnit file is written there. `Ok` with the lines when all passed,
+-- | else `Err` with the lines and a summary of the failures.
+pub check_with : given <W: Default> &Suite W -> Option (&str) -> Option (&str) -> Result String String
+check_with suite only junit_dir =
+  outcomes = run suite only
+  report = lines (&outcomes)
+  written = junit_dir.map (\d -> write_junit d (&suite.slug) (&outcomes))
+  bad = (outcomes.iter ().filter (\o -> o.failure.is_some ())).collect () : Vec (&Outcome)
+  | written is Some (Err m) = Err "{report}{m}\n"
+  | bad.is_empty ()         = Ok report
+  | _                       = Err "{report}{bad.len ()} of {outcomes.len ()} scenario(s) failed in {suite.slug}:\n{lines_of (&bad)}"
+
+lines_of : &[&Outcome] -> String
+lines_of outcomes = (outcomes.iter ().map (\o -> "  {line o}\n")).collect ()
+
+env_of : &str -> Option String
+env_of key = (std::env::var key).ok ().filter (\v -> !v.is_empty ())
+
+-- | Runs the suite as `cargo test` does: prints `PASS`/`FAIL` lines, and panics listing the
+-- | failures. `VBDD_SCENARIO=<glob>` runs only the ids it selects; `VBDD_JUNIT=<dir>` writes
+-- | `<dir>/<feature>.xml`. `module!`'s `scenarios` test calls it with the spec's `suite`.
+pub check : given <W: Default> &Suite W -> ()
+check suite =
+  only = env_of "VBDD_SCENARIO"
+  junit_dir = env_of "VBDD_JUNIT"
+  verdict = check_with suite (only.as_deref ()) (junit_dir.as_deref ())
+  report = verdict.unwrap_or_else (\r -> panic! ("{r}"))
+  print! ("{report}")
+  ()
+
+test "a failing suite fails check: the negative control the scenarios cannot give themselves"
+  s = feature "neg" "negative" ([scenario "no" "fails" ([then "never" (\_ : &u8 -> fail "no")])])
+  assert! \-> (run (&s) None)[0].failure == Some ("then never: no".to_string ())
+  assert! \-> (catch_unwind (AssertUnwindSafe (\-> check (&s)))).is_err ()
+  assert! \-> (check_with (&s) None None).is_err ()

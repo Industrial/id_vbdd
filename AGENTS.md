@@ -21,8 +21,10 @@ other's latest releases by [equilibrium](https://github.com/Industrial/equilibri
 | `src/cli.vlt` | The command line: parse, and execute without touching a disk |
 | `src/live.vlt` | The edge: files, stdout, `run_main` and the exit code |
 | `src/demo.vlt` | A tiny app with an in-memory Driver and its suite (tests, the bare `vbdd`) |
-| `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, and the entry point |
-| `build.rs` | Compiles `src/*.vlt` into `OUT_DIR` with `voltaic-driver` |
+| `src/unit.vlt` | The unit layer (feature `unit`, std only): typed world, steps, outlines, checks, `check` |
+| `spec/unit/unit.vlt` | The unit layer's own scenarios, included by `module!` like an app's |
+| `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, the `module!` macro, and the entry point |
+| `build.rs` | Compiles `src/*.vlt` (by feature) and `spec/unit/*.vlt` into `OUT_DIR` with `voltaic-driver` |
 | `coverage.toml` | `min = N`, the coverage gate's minimum; nothing else is allowed in it |
 
 ## Commands
@@ -47,7 +49,7 @@ in-memory implementation, not an exception. The value may only rise.
 
 ## Rules
 
-- Source is Voltaic (`.vlt`) on id_effect. No hand-written Rust beyond the `include!`s; `rust` blocks
+- Source is Voltaic (`.vlt`) on id_effect (the unit layer: std only). No hand-written Rust beyond the `include!`s and the `module!` macro; `rust` blocks
   inside `.vlt` only where Voltaic cannot say it (slice patterns, `json!`, `matches!` with alternatives).
 - The interfaces in DESIGN §1–§2 of the BDD plan (model, tree, change files, the Driver capability, the
   `--test-driver` protocol) are shared with other repositories: change them only deliberately, and

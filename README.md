@@ -1,6 +1,7 @@
 # id_vbdd
 
-Behaviour-driven tests as typed Voltaic values, on id_effect.
+Behaviour-driven tests as typed Voltaic values: end to end on id_effect, and in-process with no dependencies
+([the unit layer](#the-unit-layer)).
 
 An app describes **every way into it** (its interaction model), writes **Feature → Rule → Scenario → Step**
 trees against that model, and records new work as **change files**. `vbdd` runs the scenarios side by side
@@ -120,6 +121,84 @@ features =
 `id_vbdd::model::lint model found_ids` compares the model with the ids a source scan found, for the app's
 own lint (missing and stale entries).
 
+## The unit layer
+
+`id_vbdd::unit` (feature `unit`, std only, no id_effect) runs scenarios **inside** the crate under test,
+from `cargo test`, over a typed world. A src module `m`'s scenarios live in `spec/unit/m.vlt`; the
+app's `build.rs` compiles that directory with its **own** Voltaic (any version) into
+`OUT_DIR/spec/unit/`, and `id_vbdd::module!` includes it inside `m` under `cfg(test)`, so a spec reaches
+`m`'s private items with `import super::{…}` and nothing is made `pub` for the tests' sake.
+
+```toml
+[dependencies]
+# The module! macro only: no dependencies, no build script work.
+id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.3.0", default-features = false }
+
+[dev-dependencies]
+id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.3.0", default-features = false, features = ["unit"] }
+```
+
+```rust
+// build.rs, after src/: the specs, into OUT_DIR/spec/unit/
+std::fs::create_dir_all(out.join("spec/unit")).unwrap();
+compile("spec/unit", &out.join("spec/unit"));
+
+// src/lib.rs: in place of `pub mod parse { include!(…) }`
+id_vbdd::module! {
+    /// Parsing numbers.
+    pub parse
+}
+```
+
+```voltaic
+-- spec/unit/parse.vlt
+import super::{parse, digits}
+
+@derive Debug Clone Default
+pub data W
+  pub text String
+  pub got  (Option (Result u32 String))
+
+pub suite : Suite W
+suite = feature "parse" "Numbers from text" ([
+  rule "ok" "digits parse" ([
+    outline "digits" "the number is the digits'" ([("7", 7), (" 42 ", 42)]) (\row -> [
+      having "the text" (move \w -> W { text = row.0.to_string (), ...w }),
+      when "it is parsed" (\w -> W { got = Some (parse (&w.text)), ...w }),
+      then "it is the row's number" (move \w -> eq (w.got.clone ()) (Some (Ok row.1)))
+    ]),
+  ]),
+  scenario "word" "a word is refused" ([
+    having "a word" (\w -> W { text = "seven".to_string (), ...w }),
+    when "it is parsed" (\w -> W { got = Some (parse (&w.text)), ...w }),
+    then "it says why" (\w -> err_has (&w.got.clone ().unwrap ()) "not a number")
+  ]),
+])
+```
+
+- **The world** is the spec's own record, named `W` (or `module!(pub m, world = X)`), with `Debug`,
+  `Clone` and `Default`. Each scenario starts from `W::default ()`.
+- **Steps:** `having` sets the scene, `when` acts (the one step that calls the code under test),
+  `when_try` acts and may refuse (`Err` fails the scenario), `then` checks. `module!` defines these four
+  typed to `W`, so lambdas need no annotations (rustc cannot infer them through a generic step); every
+  other name in `id_vbdd::unit` is in scope without an import. (`given` is a reserved word in
+  Voltaic 3, hence `having`.)
+- **The tree:** `feature slug title ([…])`, `rule slug title ([…])`, `scenario slug title ([steps])`,
+  ids `feature/rule/slug`. Lists are array literals in parentheses.
+- **Outlines** take typed rows: `outline slug title ([rows]) (\row -> [steps])` gives `slug#1`,
+  `slug#2`, … titled with the row's Debug; `outline_named` takes `(name, row)` pairs for `slug#name`.
+- **Checks** return `Check = Result () Failure` (expected and actual as Debug text): `eq actual expected`,
+  `ne`, `is_true`, `is_false`, `ok`, `err`, `err_has`, `some`, `none`, `contains`, `lacks`, `len`,
+  `matches value "what" pred`, `all ([checks])`, `fail "why"`.
+- **Running:** one libtest test per module, `m::spec::scenarios`, calls `check (&suite ())`: a
+  `PASS id` / `FAIL id: step: why` line per scenario, and a panic listing the failures. A panic in any
+  step fails that step's scenario (the others still run). `VBDD_SCENARIO=<glob>` runs only the ids it
+  selects (`*` matches anything; without `*` the whole id or a prefix ending in `/`);
+  `VBDD_JUNIT=<dir>` writes `<dir>/<feature>.xml`.
+- **Coverage** is `cargo llvm-cov` over these tests, as for any test; the scenarios are what covers `src/`.
+
+The layer's own scenarios are `spec/unit/unit.vlt`, run through `module!` like an app's.
+
 ## Unit coverage
 
 `devenv shell -- coverage` runs the tests under cargo-llvm-cov with its default filename filter off,
@@ -127,7 +206,7 @@ because Voltaic's generated Rust lives in the target directory, and hands the lc
 [id_vcov](https://github.com/Industrial/id_vcov), shared with the other id_v repositories. id_vcov puts
 each generated line back on its `.vlt` line through Voltaic's source map, leaves test code out, counts a
 `.vlt` line only when every generated line behind it ran, and fails under `min` in `coverage.toml`
-(**95%**; nothing can be excluded). The table is shown in CI's job summary. It is 98.6% (669 of 678
+(**95%**; nothing can be excluded). The table is shown in CI's job summary. It is 98.9% (882 of 891
 lines); what is left is `main.rs`, the lines that read the process's own arguments, and
 `runner::steps_on`, which nothing calls yet.
 

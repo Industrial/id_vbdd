@@ -35,6 +35,14 @@ in {
       cargo fmt --check
       cargo clippy --locked --all-targets -- -D warnings
       cargo test --locked
+      # The unit layer alone: it builds, passes and has no id_effect in its tree.
+      cargo clippy --locked --all-targets --no-default-features --features unit -- -D warnings
+      cargo test --locked --no-default-features --features unit
+      if cargo tree --locked -e normal --no-default-features --features unit | grep -q id_effect; then
+        echo "the unit layer depends on id_effect" >&2
+        exit 1
+      fi
+      cargo build --locked --no-default-features
       cargo package --locked --allow-dirty --quiet
     '';
     # Voltaic's generated Rust lives in OUT_DIR, under target/, which
