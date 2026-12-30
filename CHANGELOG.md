@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+### Fixes and other changes
+
+- chore(deps): bump 3 dependencies to their latest releases (#6) (48a6e60)
+- ci: gate .vlt line coverage with id_vcov at 95%, in place of bin/coverage (#4) (a7ff7d6)
+
 ## 0.2.0
 
 - A factory's `patience` (ms, default 0): the runner asks a failing `then` again every 100 ms until it
