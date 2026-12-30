@@ -14,6 +14,7 @@ categories = ["development-tools::testing", "command-line-utilities"]
 # the repository, not for crates.io.
 include = [
   "src/**",
+  "spec/**",
   "build.rs",
   "Cargo.toml",
   "Cargo.lock",
@@ -24,20 +25,29 @@ include = [
 
 build = "build.rs"
 
+[features]
+# `e2e`: the BDD tree for apps driven from outside (model, tree, change files, Drivers, runner,
+# `vbdd`), on id_effect. `unit`: the in-process unit layer (`unit`, `module!`), std only.
+# With no features the crate is only the `module!` macro: what an app's lib.rs needs in a
+# normal build, with no build script work and no dependencies.
+default = ["e2e", "unit"]
+e2e = ["dep:id_effect", "dep:id_effect_cli", "dep:serde_json", "dep:voltaic-driver", "dep:voltaic-diag"]
+unit = ["dep:voltaic-driver", "dep:voltaic-diag"]
+
 [dependencies]
 # One id_effect version per build (types do not unify across versions): pinned exactly.
 # Apps that patch id_effect to a git revision ([patch.crates-io]) get this crate on it too.
-id_effect = "=0.14.0"
-id_effect_cli = "=0.14.0"
+id_effect = { version = "=0.14.0", optional = true }
+id_effect_cli = { version = "=0.14.0", optional = true }
 # The --test-driver protocol: newline-delimited JSON.
-serde_json = "1"
+serde_json = { version = "1", optional = true }
 
 # Voltaic as a library: build.rs compiles src/*.vlt to Rust. The published
 # crates ship their generated Rust, so no voltaic binary or bootstrap is needed.
 # Pinned exactly (0.2.0 had silent miscompiles). Bump deliberately and re-run the tests.
 [build-dependencies]
-voltaic-driver = "=3.1.0"
-voltaic-diag = "=3.1.0"
+voltaic-driver = { version = "=3.1.0", optional = true }
+voltaic-diag = { version = "=3.1.0", optional = true }
 
 [lib]
 name = "id_vbdd"
@@ -46,3 +56,4 @@ path = "src/lib.rs"
 [[bin]]
 name = "vbdd"
 path = "src/main.rs"
+required-features = ["e2e"]

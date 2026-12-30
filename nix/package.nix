@@ -13,7 +13,7 @@ in
     inherit (manifest) version;
     src = lib.fileset.toSource {
       root = ../.;
-      fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../build.rs ../src];
+      fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../build.rs ../src ../spec];
     };
     cargoLock.lockFile = ../Cargo.lock;
     # The tests are the Voltaic `test` blocks: the runner against the demo app's

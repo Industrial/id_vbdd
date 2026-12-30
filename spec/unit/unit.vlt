@@ -1,0 +1,247 @@
+-- The unit layer's own scenarios: it runs them on itself through `module!`, as an app does.
+-- Inner suites (`counting`, `failing`) are run by `when` steps and their outcomes checked, so
+-- a runner that passed everything would fail here; the `test` block in src/unit.vlt is the
+-- negative control for `check` itself.
+
+import std::panic::{AssertUnwindSafe, catch_unwind}
+import super::{Check, Outcome, Suite, check, check_with, glob, junit, junit_path, lines, render, run}
+
+-- The world: what a scenario of the unit layer sets up, does and looks at.
+@derive Debug Clone Default
+pub data W
+  pub n i64
+  pub text String
+  pub outcomes (Vec Outcome)
+  pub verdict (Option (Result String String))
+  pub path String
+  pub flag bool
+
+-- A suite that passes: a rule with a scenario and an outline, and a scenario outside the rule.
+counting : Suite W
+counting = feature "count" "Counting" ([
+  rule "add" "adding one" ([
+    scenario "twice" "one and one more make two" ([
+      having "one" (\w -> W { n = 1, ...w }),
+      when "one more" (\w -> W { n = w.n + 1, ...w }),
+      then "it is two" (\w -> eq w.n 2)
+    ]),
+    outline "rows" "adds one to the row" ([(1, 2), (5, 6)]) (\row -> [
+      having "the start" (move \w -> W { n = row.0, ...w }),
+      when "one more" (\w -> W { n = w.n + 1, ...w }),
+      then "it is the row's" (move \w -> eq w.n row.1)
+    ]),
+  ]),
+  scenario "top" "a world starts as its default" ([then "it is zero" (\w -> eq w.n 0)]),
+])
+
+-- A suite where every scenario but one fails, each in its own way.
+failing : Suite W
+failing = feature "bad" "Failing" ([
+  scenario "then" "a then fails" ([then "n is 1" (\w -> eq w.n 1)]),
+  scenario "panic-having" "a having panics" ([having "boom" (\_ -> panic! ("boom")), then "never" (\_ -> Ok ())]),
+  scenario "panic-when" "a when panics with a formatted message" ([when "kaboom" (\w -> panic! ("kaboom {}", w.n + 7))]),
+  scenario "panic-then" "a then panics" ([then "boom" (\_ -> panic! ("then boom"))]),
+  scenario "panic-any" "a panic with no text" ([when "odd" (\_ -> std::panic::panic_any 7)]),
+  scenario "try" "a when_try refuses" ([when_try "refused" (\_ -> Err "no way".to_string ())]),
+  scenario "try-ok" "a when_try goes on" ([when_try "fine" (\w -> Ok (W { n = 3, ...w })), then "n is 3" (\w -> eq w.n 3)]),
+  scenario "stops" "the first failure ends the scenario" ([then "fails" (\_ -> fail "first"), when "would panic" (\_ -> panic! ("second"))]),
+])
+
+-- What a check says, or `ok`.
+shown : &Check -> String
+shown c
+  | c is Err f = render f
+  | _          = "ok".to_string ()
+
+good : Result i32 String
+good = Ok 1
+
+bad : &str -> Result i32 String
+bad why = Err why.to_string ()
+
+nothing : Option i32
+nothing = None
+
+ids : &[Outcome] -> Vec String
+ids outcomes = (outcomes.iter ().map (\o -> o.id.clone ())).collect ()
+
+scratch : &str -> String
+scratch name = "{env! ("OUT_DIR")}/unit-spec/{name}"
+
+read : &str -> String
+read path = (std::fs::read_to_string path).unwrap_or_default ()
+
+-- A JUnit directory below a file: it cannot be made.
+file_in_the_way : String
+file_in_the_way =
+  path = scratch "a-file"
+  (std::fs::create_dir_all (scratch "")).unwrap ()
+  (std::fs::write (&path) "x").unwrap ()
+  "{path}/sub"
+
+-- A JUnit directory whose file is a directory: it cannot be written.
+dir_in_the_way : String
+dir_in_the_way =
+  dir = scratch "blocked"
+  (std::fs::create_dir_all ("{dir}/count.xml")).unwrap ()
+  dir
+
+-- | The unit layer's scenarios.
+pub suite : Suite W
+suite = feature "unit" "The unit layer" ([
+  rule "tree" "scenarios sit in rules and features, ids say where" ([
+    scenario "ids" "ids are feature/rule/slug, outline rows slug#n, in order" ([
+      when "the counting suite runs" (\w -> W { outcomes = run (&counting ()) None, ...w }),
+      then "the ids are in order" (\w -> eq (ids (&w.outcomes)) (Vec::from (["count/add/twice", "count/add/rows#1", "count/add/rows#2", "count/top"].map (\s -> s.to_string ()))))
+    ]),
+    scenario "passes" "a suite whose checks hold passes every scenario" ([
+      when "the counting suite runs" (\w -> W { outcomes = run (&counting ()) None, ...w }),
+      then "nothing failed" (\w -> is_true (w.outcomes.iter ().all (\o -> o.failure.is_none ())))
+    ]),
+    scenario "row-titles" "an outline row's title shows the row" ([
+      when "the counting suite runs" (\w -> W { outcomes = run (&counting ()) None, ...w }),
+      then "the row's Debug is in the title" (\w -> eq (w.outcomes[2].title.as_str ()) "adds one to the row: (5, 6)")
+    ]),
+    outline_named "named" "a named outline row is slug#name" ([("small", 1), ("big", 9)]) (\row -> [
+      having "the row" (move \w -> W { n = row, ...w }),
+      when "a suite of one named outline runs" (\w -> W {
+        outcomes = run (&feature "f" "F" ([outline_named "o" "O" ([("small", 1), ("big", 9)]) (\_ -> [then "r" (\w -> eq w.n 0)])])) None,
+        ...w
+      }),
+      then "both rows have their names" (\w -> eq (ids (&w.outcomes)) (Vec::from (["f/o#small", "f/o#big"].map (\s -> s.to_string ()))))
+    ]),
+  ]),
+  rule "failures" "a step that fails or panics fails its scenario, with a line saying why" ([
+    outline "line" "the failure line names the step and the reason" ([
+      ("bad/then", Some "then n is 1: expected 1, got 0"),
+      ("bad/panic-having", Some "having boom: panicked: boom"),
+      ("bad/panic-when", Some "when kaboom: panicked: kaboom 7"),
+      ("bad/panic-then", Some "then boom: panicked: then boom"),
+      ("bad/panic-any", Some "when odd: panicked: a panic with no message"),
+      ("bad/try", Some "when refused: failed: no way"),
+      ("bad/try-ok", None),
+      ("bad/stops", Some "then fails: first"),
+    ]) (\row -> [
+      when "that scenario of the failing suite runs" (move \w -> W { outcomes = run (&failing ()) (Some row.0), ...w }),
+      then "it alone ran" (\w -> len (&w.outcomes) 1),
+      then "its failure is the row's" (move \w -> eq (w.outcomes[0].failure.clone ()) (row.1.map (\s -> s.to_string ())))
+    ]),
+  ]),
+  rule "checks" "a check passes, or says what it expected and what it got" ([
+    outline_named "says" "the check's line" ([
+      ("eq", (eq 1 1, "ok")),
+      ("eq-fails", (eq 1 2, "expected 2, got 1")),
+      ("ne", (ne 1 2, "ok")),
+      ("ne-fails", (ne 1 1, "expected anything but 1, got 1")),
+      ("is-true", (is_true true, "ok")),
+      ("is-true-fails", (is_true false, "expected true, got false")),
+      ("is-false", (is_false false, "ok")),
+      ("is-false-fails", (is_false true, "expected false, got true")),
+      ("ok", (ok (&good ()), "ok")),
+      ("ok-fails", (ok (&bad "x"), "expected Ok(_), got Err(\"x\")")),
+      ("err", (err (&bad "x"), "ok")),
+      ("err-fails", (err (&good ()), "expected Err(_), got Ok(1)")),
+      ("err-has", (err_has (&bad "not a number") "number", "ok")),
+      ("err-has-other", (err_has (&bad "too big") "number", "expected an error containing \"number\", got \"too big\"")),
+      ("err-has-ok", (err_has (&good ()) "number", "expected an error containing \"number\", got Ok(1)")),
+      ("some", (some (&Some 1), "ok")),
+      ("some-fails", (some (&nothing ()), "expected Some(_), got None")),
+      ("none", (none (&nothing ()), "ok")),
+      ("none-fails", (none (&Some 1), "expected None, got Some(1)")),
+      ("contains", (contains "abc" "b", "ok")),
+      ("contains-fails", (contains "abc" "z", "expected text containing \"z\", got \"abc\"")),
+      ("lacks", (lacks "abc" "z", "ok")),
+      ("lacks-fails", (lacks "abc" "b", "expected text without \"b\", got \"abc\"")),
+      ("len", (len (&[1, 2]) 2, "ok")),
+      ("len-fails", (len (&[1, 2]) 3, "expected 3 items, got 2 items: [1, 2]")),
+      ("matches", (matches (&4) "even" (\n -> *n % 2 == 0), "ok")),
+      ("matches-fails", (matches (&3) "even" (\n -> *n % 2 == 0), "expected even, got 3")),
+      ("all", (all ([eq 1 1, is_true true]), "ok")),
+      ("all-fails", (all ([eq 1 1, eq 1 2, is_true false]), "2 of 3 checks failed: expected 2; true, got 1; false")),
+      ("fail", (fail "my own reason", "my own reason")),
+    ]) (\row -> [
+      when "the check is shown" (move \w -> W { text = shown (&row.0), ...w }),
+      then "it says what the row says" (move \w -> eq (w.text.as_str ()) row.1)
+    ]),
+  ]),
+  rule "filter" "VBDD_SCENARIO selects ids by glob" ([
+    outline "glob" "a pattern selects an id, or not" ([
+      ("a/b/c", "a/b/c", true),
+      ("a/b", "a/b/c", false),
+      ("a/b/", "a/b/c", true),
+      ("a/*", "a/b/c", true),
+      ("*/c", "a/b/c", true),
+      ("a*c", "ac", true),
+      ("a*b*c", "a/x/b/y/c", true),
+      ("a*c*b", "a/b/c", false),
+      ("ab*ba", "aba", false),
+      ("*", "", true),
+      ("x*", "a", false),
+      ("*x", "a", false),
+    ]) (\row -> [
+      when "the pattern is matched" (move \w -> W { flag = glob row.0 row.1, ...w }),
+      then "it is the row's answer" (move \w -> eq w.flag row.2)
+    ]),
+    scenario "runs-only" "only the selected scenarios run" ([
+      when "the counting suite runs with a filter" (\w -> W { outcomes = run (&counting ()) (Some "count/add/*"), ...w }),
+      then "the rule's three ran" (\w -> len (&w.outcomes) 3)
+    ]),
+    scenario "none" "a filter that selects nothing runs nothing" ([
+      when "the counting suite runs with a filter" (\w -> W { outcomes = run (&counting ()) (Some "nothing"), ...w }),
+      then "none ran" (\w -> len (&w.outcomes) 0)
+    ]),
+  ]),
+  rule "report" "lines, JUnit and the verdict" ([
+    scenario "lines" "one PASS or FAIL line per scenario" ([
+      when "two scenarios of the failing suite run" (\w -> W { outcomes = run (&failing ()) (Some "bad/t*"), ...w }),
+      when "their lines are written" (\w -> W { text = lines (&w.outcomes), ...w }),
+      then "they pass and fail" (\w -> eq (w.text.as_str ()) "FAIL bad/then: then n is 1: expected 1, got 0\nFAIL bad/try: when refused: failed: no way\nPASS bad/try-ok\n")
+    ]),
+    scenario "junit" "the JUnit file has a testcase per scenario, failures escaped" ([
+      having "a pass and a failure" (\w -> W { outcomes = Vec::from ([Outcome { id = "f/ok".to_string (), title = "t".to_string (), failure = None }, Outcome { id = "f/no".to_string (), title = "t".to_string (), failure = Some "a<b & \"c\" 'd'>".to_string () }]), ...w }),
+      when "the JUnit is written" (\w -> W { text = junit "f" (&w.outcomes), ...w }),
+      then "it counts and escapes" (\w -> all ([
+        contains (&w.text) "<testsuite name=\"f\" tests=\"2\" failures=\"1\">",
+        contains (&w.text) "<testcase classname=\"f\" name=\"f/ok\"/>",
+        contains (&w.text) "<failure message=\"a&lt;b &amp; &quot;c&quot; &apos;d&apos;&gt;\"/>",
+      ]))
+    ]),
+    scenario "junit-path" "a feature's JUnit file is <dir>/<feature>.xml, odd characters as -" ([
+      when "the path is made" (\w -> W { path = (junit_path "out" "a/b c_d-e").display ().to_string (), ...w }),
+      then "it is the dir's" (\w -> eq (w.path.as_str ()) "out/a-b-c_d-e.xml")
+    ]),
+    scenario "junit-writes" "check_with writes the JUnit file when asked" ([
+      having "a fresh directory" (\w -> W { path = scratch "writes", ...w }),
+      when "the counting suite is checked into it" (\w -> W { verdict = Some (check_with (&counting ()) None (Some (&w.path))), ...w }),
+      then "it passed" (\w -> ok (&w.verdict.clone ().unwrap ())),
+      when "the file is read" (\w -> W { text = read (&"{w.path}/count.xml"), ...w }),
+      then "it has the scenarios" (\w -> contains (&w.text) "tests=\"4\" failures=\"0\"")
+    ]),
+    scenario "junit-no-dir" "a JUnit directory that cannot be made fails the check" ([
+      having "a file where the directory would be" (\w -> W { path = file_in_the_way (), ...w }),
+      when "the counting suite is checked into it" (\w -> W { verdict = Some (check_with (&counting ()) None (Some (&w.path))), ...w }),
+      then "it says it cannot make it" (\w -> err_has (&w.verdict.clone ().unwrap ()) "cannot make")
+    ]),
+    scenario "junit-no-file" "a JUnit file that cannot be written fails the check" ([
+      having "a directory where the file would be" (\w -> W { path = dir_in_the_way (), ...w }),
+      when "the counting suite is checked into it" (\w -> W { verdict = Some (check_with (&counting ()) None (Some (&w.path))), ...w }),
+      then "it says it cannot write it" (\w -> err_has (&w.verdict.clone ().unwrap ()) "cannot write")
+    ]),
+    scenario "verdict-ok" "a passing suite's verdict is its lines" ([
+      when "the counting suite is checked" (\w -> W { verdict = Some (check_with (&counting ()) (Some "count/top") None), ...w }),
+      then "it is the one line" (\w -> eq (w.verdict.clone ()) (Some (Ok "PASS count/top\n".to_string ())))
+    ]),
+    scenario "verdict-fails" "a failing suite's verdict lists the failures" ([
+      when "the failing suite is checked" (\w -> W { verdict = Some (check_with (&failing ()) (Some "bad/t*") None), ...w }),
+      then "it counts and lists them" (\w -> err_has (&w.verdict.clone ().unwrap ()) "2 of 3 scenario(s) failed in bad:\n  FAIL bad/then: then n is 1: expected 1, got 0\n  FAIL bad/try: when refused: failed: no way\n")
+    ]),
+    scenario "check-passes" "check returns on a passing suite" ([
+      when "the counting suite is checked" (\w -> W { flag = (catch_unwind (AssertUnwindSafe (\-> check (&counting ())))).is_ok (), ...w }),
+      then "it returned" (\w -> is_true w.flag)
+    ]),
+    scenario "check-panics" "check panics on a failing suite" ([
+      when "the failing suite is checked" (\w -> W { flag = (catch_unwind (AssertUnwindSafe (\-> check (&failing ())))).is_err (), ...w }),
+      then "it panicked" (\w -> is_true w.flag)
+    ]),
+  ]),
+])
