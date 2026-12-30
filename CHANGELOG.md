@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+### Features
+
+- feat: the unit layer (id_vbdd::unit) and the module! macro (#8) (a7c3c67)
+
 ## 0.2.1
 
 ### Fixes and other changes
