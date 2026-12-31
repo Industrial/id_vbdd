@@ -3,16 +3,29 @@
 #   devenv shell              a shell with the toolchain; installs the git hooks, runs none
 #   devenv shell -- CMD       one command with the toolchain, no interactive shell
 #   devenv shell -- coverage  line coverage of the .vlt source, gated by coverage.toml
+#   devenv shell -- lint      vbdd lint --docs on this repository (also the end of `check`)
+#   devenv shell -- tools-e2e convert, lint and mutants on fixtures/crate
 #   devenv test               the gate CI runs: `check`, then `check-nix`
 #
 # The gate is split so a quick loop needs no Nix build: `check` is cargo only,
 # `check-nix` builds the flake's checks (the package with its tests).
-{pkgs, ...}: let
+{
+  pkgs,
+  lib,
+  ...
+}: let
   # id_vcov at the pin of flake.nix's `id_vcov` input (equilibrium moves it
   # there), built by its overlay on this environment's nixpkgs.
   vcovLock = (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.id_vcov.locked;
   vcov = builtins.getFlake "github:${vcovLock.owner}/${vcovLock.repo}/${vcovLock.rev}?narHash=${vcovLock.narHash}";
   inherit (vcov.overlays.default pkgs pkgs) id_vcov;
+  # A hook that runs cargo: the hook environment has no toolchain of its own, so it gets the
+  # same nixpkgs cargo, rustc and C compiler as the shell.
+  cargoHook = name: command:
+    pkgs.writeShellScript name ''
+      export PATH=${lib.makeBinPath [pkgs.cargo pkgs.rustc pkgs.stdenv.cc pkgs.git]}:$PATH
+      exec ''${VBDD_HOOK_WRAP:-systemd-run --user --scope -q -p MemoryMax=8G --} ${command}
+    '';
 in {
   languages.rust.enable = true;
 
@@ -44,6 +57,13 @@ in {
       fi
       cargo build --locked --no-default-features
       cargo package --locked --allow-dirty --quiet
+      lint
+    '';
+    # id_vbdd's own lint on itself: no `test` block, no stray Rust test, no raw scenario, every
+    # scenario acts and checks, every spec wired, every public item documented.
+    lint.exec = ''
+      set -euo pipefail
+      cargo run --locked --quiet --bin vbdd -- lint --docs .
     '';
     # Voltaic's generated Rust lives in OUT_DIR, under target/, which
     # cargo-llvm-cov's default ignore pattern hides; the report keeps it and
@@ -83,6 +103,23 @@ in {
         export PATH=${pkgs.git}/bin:$PATH
         exec ${pkgs.gitleaks}/bin/gitleaks git --pre-commit --staged --redact --no-banner
       ''}";
+      pass_filenames = false;
+    };
+    # The BDD rules on every commit that touches code: the lint, then the scenarios (lib tests).
+    # Cargo runs inside `$VBDD_HOOK_WRAP` (default: a user scope capped at 8 GB), so a hook's
+    # build cannot take the machine down.
+    vbdd-lint = {
+      enable = true;
+      name = "vbdd lint --docs";
+      entry = "${cargoHook "vbdd-lint" "cargo run --locked --quiet --bin vbdd -- lint --docs ."}";
+      files = "\\.(vlt|rs|md)$";
+      pass_filenames = false;
+    };
+    bdd-fast = {
+      enable = true;
+      name = "scenarios (cargo test --lib)";
+      entry = "${cargoHook "bdd-fast" "cargo test --locked --lib --quiet"}";
+      files = "\\.(vlt|rs)$";
       pass_filenames = false;
     };
   };

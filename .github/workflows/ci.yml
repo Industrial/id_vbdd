@@ -1,6 +1,9 @@
 name: CI
 # The gate, on every push to main and every pull request:
-#   devenv     fmt, clippy -D warnings, tests, cargo package (devenv.nix `check`)
+#   devenv     fmt, clippy -D warnings, tests, cargo package, lint (devenv.nix `check`)
+#   lint       `vbdd lint --docs` on this repository: every test a scenario, every pub item
+#              documented (devenv.nix `lint`)
+#   tools-e2e  convert, lint and mutants on fixtures/crate, Ctrl-C included (fixtures/e2e.sh)
 #   coverage   devenv.nix `coverage`: cargo llvm-cov, then id_vcov check against
 #              coverage.toml (its minimum; there are no exclusions); the table
 #              per .vlt in the job summary
@@ -31,6 +34,22 @@ jobs:
       # have to build devenv, and may fail to.
       - run: nix profile install --inputs-from . nixpkgs#devenv
       - run: devenv shell -- check
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix profile install --inputs-from . nixpkgs#devenv
+      - run: devenv shell -- lint
+
+  tools-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix profile install --inputs-from . nixpkgs#devenv
+      - run: devenv shell -- tools-e2e
 
   coverage:
     runs-on: ubuntu-latest
