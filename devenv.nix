@@ -58,6 +58,12 @@ in {
         --lcov --output-path target/cov.lcov
       id_vcov check --lcov target/cov.lcov | tee target/cov.txt
     '';
+    # The tools on a real crate (fixtures/e2e.sh): convert, lint and mutants, Ctrl-C included.
+    tools-e2e.exec = ''
+      set -euo pipefail
+      cargo build --locked --bin vbdd
+      VBDD="$(realpath "''${CARGO_TARGET_DIR:-target}")/debug/vbdd" bash fixtures/e2e.sh
+    '';
     check-nix.exec = ''
       set -euo pipefail
       git ls-files -z "*.nix" | xargs -0 alejandra --check --quiet

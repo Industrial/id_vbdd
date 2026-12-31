@@ -1,0 +1,381 @@
+-- `vbdd mutants`' scenarios: the operators, the coverage report, the seeded draw, a mutant
+-- killed by a scenario that sees its line and one surviving a vacuous then, and the source put
+-- back after every run: a pass, a failure, a build error, and an interrupt. The workspace is in
+-- memory; the live one runs `sh -c` on a scratch directory.
+
+import std::process::ExitCode
+import id_effect::{Cause, Exit, ExitKind, HNil, Never, run_test}
+import super::{MemorySpace, Mutant, MutantsOptions, Run, Verdict, applied, candidates, covered_of, file_of, killed_tenths, log_of, memory_space, mutants, mutants_defaults, mutate_one, mutations_of, passed, report, sample, space_of, splitmix, verdict_of}
+import crate::cli::{Command, parse_args}
+import crate::live::{live_space, main_args}
+import crate::ports::Files
+
+-- The covered lines of each file, or why not.
+type Covered = Result (Vec (String, Vec usize)) String
+
+-- | What a mutants scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub mutations (Vec (String, String))
+  pub got (Option (Result Run String))
+  pub covered (Option Covered)
+  pub picked (Vec Mutant)
+  pub again (Vec Mutant)
+  pub text String
+  pub after String
+  pub log (Vec String)
+  pub verdict (Option Verdict)
+  pub flag bool
+  pub n u64
+  pub parsed (Option (Result Command String))
+  pub dir String
+  pub code (Option ExitCode)
+  pub ran (Option (Result (i32, String) String))
+
+calc : &'static str
+calc = include_str! (concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/crate/src/calc.vlt"))
+
+-- id_vcov's report for calc.vlt: its code lines covered, and a Rust file, which is not mutated.
+cov : &'static str
+cov = "{{\"files\":[{{\"path\":\"src/calc.vlt\",\"kind\":\"vlt\",\"covered_lines\":[2,3,6,7]}},{{\"path\":\"src/lib.rs\",\"kind\":\"rust\",\"covered_lines\":[1]}}]}}"
+
+-- The command as a scenario of `even` would run: it fails when `even` no longer is `n % 2 == 0`.
+-- `positive` has only a vacuous then, so nothing fails when it changes.
+sees_even : &Files -> (i32, String)
+sees_even files
+  | (files.get "src/calc.vlt").is_some_and (\t -> t.contains "n % 2 == 0") = (0, "PASS calc/even".to_string ())
+  | _                                                                     = (101, "FAIL calc/even: expected true, got false".to_string ())
+
+-- A command that fails whatever the source.
+always_red : &Files -> (i32, String)
+always_red _ = (1, "red".to_string ())
+
+-- A command whose build breaks on any change to calc.vlt.
+breaks : &Files -> (i32, String)
+breaks files
+  | (files.get "src/calc.vlt").is_some_and (\t -> t.as_str () == calc ()) = (0, String::new ())
+  | _                                                                    = (101, "error[E0308]: mismatched types\nerror: could not compile `calc`".to_string ())
+
+space : (impl 'static + Send + Sync + Fn(&Files) -> (i32, String)) -> MemorySpace
+space judge = memory_space (&[("target/cov.json", cov ()), ("src/calc.vlt", calc ())]) judge false
+
+options : MutantsOptions
+options = MutantsOptions {
+  run = "cargo test".to_string (),
+  seed = 7,
+  ...mutants_defaults ()
+}
+
+-- A run on a memory workspace: what it gave, its log, and calc.vlt after.
+ran_on : MemorySpace -> MutantsOptions -> W -> W
+ran_on ms o w =
+  got = exit_value (run_test (mutants (space_of (&ms)) o))
+  W { got = Some got, log = log_of (&ms), after = file_of (&ms) "src/calc.vlt", ...w }
+
+exit_value : given <A> Exit A String -> Result A String
+exit_value e = rust
+  match e {
+      Exit::Success(a) => Ok(a),
+      Exit::Failure(Cause::Fail(why)) => Err(why),
+      Exit::Failure(c) => Err(format!("{:?}: {c:?}", ExitKind::of_cause(&c))),
+  }
+
+the_run : &W -> Run
+the_run w = (w.got.clone ()).unwrap ().unwrap ()
+
+-- The verdicts of a run, by line.
+verdicts : &W -> Vec (usize, Verdict)
+verdicts w = ((the_run w).tried.iter ().map (\t -> (t.0.line, t.1))).collect ()
+
+-- The mutant of calc.vlt's line 3: `==` to `!=`.
+even_mutant : Mutant
+even_mutant = Mutant {
+  path = "src/calc.vlt".to_string (),
+  line = 3,
+  op = "== -> !=".to_string (),
+  before = "even n = n % 2 == 0".to_string (),
+  after = "even n = n % 2 != 0".to_string (),
+}
+
+-- What one mutant's run gave, or why not.
+one_run : MemorySpace -> Mutant -> Result (Mutant, Verdict) String
+one_run ms m = exit_value (run_test (mutate_one (space_of (&ms)) ("cargo test".to_string ()) m))
+
+-- A mutant run on a hanging command, interrupted once the command has started: how it ended.
+interrupted : MemorySpace -> String
+interrupted ms = rust
+  let started = ms.started.clone();
+  let eff = mutate_one(space_of(&ms), "cargo test".to_string(), even_mutant())
+      .fork()
+      .flat_map(move |h| started.wait().flat_map(move |_| h.interrupt::<Never, HNil>()));
+  match run_test(eff) {
+      Exit::Success(Exit::Failure(c)) => format!("{:?}", ExitKind::of_cause(&c)),
+      other => format!("{other:?}"),
+  }
+
+-- The interrupted run's log, then calc.vlt's line 3 after it.
+interrupted_log : Vec String
+interrupted_log =
+  ms = memory_space (&[("src/calc.vlt", calc ())]) sees_even true
+  _said = interrupted (ms.clone ())
+  third = ((file_of (&ms) "src/calc.vlt").lines ().nth 2).unwrap_or_default ().to_string ()
+  [log_of (&ms), Vec::from ([third])].concat ()
+
+-- A mutant run where the write that puts the source back fails.
+unrestored : MemorySpace -> Result (Mutant, Verdict) String
+unrestored ms = one_run (MemorySpace { limit = Some 1, ...ms }) (even_mutant ())
+
+candidates_of : &str -> Vec Mutant
+candidates_of include = candidates (&[("src/calc.vlt".to_string (), calc ().to_string ())]) (&[("src/calc.vlt".to_string (), [2, 3, 6, 7, 40].to_vec ()), ("src/gone.vlt".to_string (), [1].to_vec ())]) include
+
+-- Twenty candidates: line n of a file of `a == b` lines.
+twenty : Vec Mutant
+twenty = ((1..21).map (\n -> Mutant { path = "x.vlt".to_string (), line = n, op = "== -> !=".to_string (), before = "a == b".to_string (), after = "a != b".to_string () })).collect ()
+
+lines_of : &[Mutant] -> Vec usize
+lines_of ms = (ms.iter ().map (\m -> m.line)).collect ()
+
+ordered : &[Mutant] -> bool
+ordered ms = (ms.windows 2).all (\p -> p[0].line < p[1].line)
+
+pairs : &[(&str, &str)] -> Vec (String, String)
+pairs xs = (xs.iter ().map (\p -> (p.0.to_string (), p.1.to_string ()))).collect ()
+
+words : &[&str] -> Vec String
+words xs = (xs.iter ().map (\x -> x.to_string ())).collect ()
+
+-- A scratch directory with a .vlt file and its coverage report.
+scratch : &str -> String
+scratch name =
+  dir = std::env::temp_dir ().join "id_vbdd-mutants-{std::process::id ()}-{name}"
+  _gone = std::fs::remove_dir_all (&dir)
+  (std::fs::create_dir_all (&dir)).unwrap ()
+  d = dir.to_string_lossy ().into_owned ()
+  (std::fs::write (dir.join "a.vlt") "x = a == b\ny = true\n").unwrap ()
+  (std::fs::write (dir.join "cov.json") (cov_for (&d))).unwrap ()
+  d
+
+cov_for : &str -> String
+cov_for d = "{{\"files\":[{{\"path\":\"{d}/a.vlt\",\"kind\":\"vlt\",\"covered_lines\":[1,2]}}]}}"
+
+-- `vbdd mutants` on the scratch directory: the command sees line 1 only.
+mutants_args : &str -> &str -> Vec String
+mutants_args dir min = Vec::from (["mutants".to_string (), "--run".to_string (), "grep -q 'a == b' {dir}/a.vlt".to_string (), "--cov".to_string (), "{dir}/cov.json".to_string (), "--min".to_string (), min.to_string ()])
+
+read : &str -> String
+read path = (std::fs::read_to_string path).unwrap_or_default ()
+
+-- The live workspace: a file written then read back.
+live_round : &str -> Result String String
+live_round dir =
+  path = "{dir}/b.txt"
+  back = path.clone ()
+  exit_value (run_test (((live_space ()).inner.write path ("hi".to_string ())).flat_map (move \_ -> (live_space ()).inner.read back)))
+
+live_read : &str -> Result String String
+live_read path = exit_value (run_test ((live_space ()).inner.read (path.to_string ())))
+
+live_write : &str -> Result () String
+live_write path = exit_value (run_test ((live_space ()).inner.write (path.to_string ()) (String::new ())))
+
+live_run : &str -> Result (i32, String) String
+live_run cmd = exit_value (run_test ((live_space ()).inner.run (cmd.to_string ())))
+
+-- | `vbdd mutants`' scenarios.
+pub suite : Suite W
+suite = feature "mutants" "Mutants of covered lines, killed by scenarios, the source put back" ([
+  rule "operators" "each operator changes its first use in code" ([
+    outline "line" "a line's mutations" ([
+      ("even n = n % 2 == 0", [("== -> !=", "even n = n % 2 != 0")].to_vec ()),
+      ("  | a > b = a", [("> -> >=", "  | a >= b = a")].to_vec ()),
+      ("  | a <= b && c >= d = a", [("<= -> <", "  | a < b && c >= d = a"), (">= -> >", "  | a <= b && c > d = a"), ("&& -> ||", "  | a <= b || c >= d = a")].to_vec ()),
+      ("x = a != b || c < d", [("!= -> ==", "x = a == b || c < d"), ("< -> <=", "x = a != b || c <= d"), ("|| -> &&", "x = a != b && c < d")].to_vec ()),
+      ("ok = true && false", [("&& -> ||", "ok = true || false"), ("true -> false", "ok = false && false"), ("false -> true", "ok = true && true")].to_vec ()),
+      ("n = a + b - c", [("+ -> -", "n = a - b - c"), ("- -> +", "n = a + b + c")].to_vec ()),
+      ("s = \"a == b\" -- and x == y", Vec::new ()),
+      ("trueish = untrue", Vec::new ()),
+      ("f : a -> b", Vec::new ()),
+    ]) (\row -> [
+      when "the line's mutations are made" (move \w -> W { mutations = mutations_of row.0, ...w }),
+      then "they are the row's" (move \w -> eq (w.mutations.clone ()) (pairs (&row.1)))
+    ]),
+  ]),
+  rule "coverage" "the covered lines come from id_vcov's JSON report" ([
+    scenario "vlt-only" "a .vlt file's covered lines are read, a Rust file's are not" ([
+      when "the report is read" (\w -> W { covered = Some (covered_of (cov ())), ...w }),
+      then "calc.vlt and its lines" (\w -> eq (w.covered.clone ()) (Some (Ok (Vec::from ([("src/calc.vlt".to_string (), [2, 3, 6, 7].to_vec ())])))))
+    ]),
+    outline "bad" "a report that is not id_vcov's is refused" ([
+      ("{{", "the coverage report is not JSON"),
+      ("{{\"total\":1}}", "the coverage report has no \"files\""),
+    ]) (\row -> [
+      when "the report is read" (move \w -> W { covered = Some (covered_of row.0), ...w }),
+      then "it says why" (move \w -> err_has (&(w.covered.clone ()).unwrap ()) row.1)
+    ]),
+  ]),
+  rule "candidates" "every mutation of every covered line, in order" ([
+    scenario "calc" "calc.vlt's covered lines give two mutants" ([
+      when "the candidates are made" (\w -> W { picked = candidates_of "", ...w }),
+      then "line 3's == and line 7's >" (\w -> eq ((w.picked.iter ().map (\m -> (m.line, m.op.clone ()))).collect () : Vec (usize, String)) (Vec::from ([(3, "== -> !=".to_string ()), (7, "> -> >=".to_string ())])))
+    ]),
+    outline "include" "--include keeps the files its glob selects" ([
+      ("src/*", 2),
+      ("src/calc.vlt", 2),
+      ("lib/*", 0),
+    ]) (\row -> [
+      when "the candidates are made" (move \w -> W { picked = candidates_of row.0, ...w }),
+      then "the row's count" (move \w -> len (&w.picked) row.1)
+    ]),
+    scenario "rust-block" "lines inside a \"\"\" block are not mutated" ([
+      when "a block's covered lines are made candidates" (\w -> W { picked = candidates (&[("a.vlt".to_string (), "rust \"\"\"\nfn f() -> bool {{ 1 == 1 }}\n\"\"\"\nx = a == b\n".to_string ())]) (&[("a.vlt".to_string (), [2, 4].to_vec ())]) "", ...w }),
+      then "only line 4" (\w -> eq (lines_of (&w.picked)) ([4].to_vec ()))
+    ]),
+  ]),
+  rule "draw" "the sample is drawn by the seed" ([
+    scenario "splitmix" "the generator is SplitMix64" ([
+      when "the first number for seed 0 is drawn" (\w -> W { n = (splitmix 0).0, ...w }),
+      then "it is SplitMix64's" (\w -> eq w.n 0xE220A8397B1DCDAF)
+    ]),
+    scenario "same-seed" "the same seed draws the same mutants" ([
+      when "five are drawn with seed 42" (\w -> W { picked = sample (twenty ()) 5 42, ...w }),
+      when "five are drawn with seed 42 again" (\w -> W { again = sample (twenty ()) 5 42, ...w }),
+      then "they are the same" (\w -> eq (w.picked.clone ()) (w.again.clone ())),
+      then "five, in line order" (\w -> all ([len (&w.picked) 5, is_true (ordered (&w.picked))]))
+    ]),
+    scenario "other-seed" "another seed draws others" ([
+      when "five are drawn with seed 42" (\w -> W { picked = sample (twenty ()) 5 42, ...w }),
+      when "five are drawn with seed 43" (\w -> W { again = sample (twenty ()) 5 43, ...w }),
+      then "they differ" (\w -> ne (lines_of (&w.picked)) (lines_of (&w.again)))
+    ]),
+    scenario "all" "asking for more than there are takes them all" ([
+      when "thirty are drawn from twenty" (\w -> W { picked = sample (twenty ()) 30 1, ...w }),
+      then "all twenty, in order" (\w -> eq (lines_of (&w.picked)) ((1..21).collect ()))
+    ]),
+  ]),
+  rule "apply" "a mutant changes its line, if the line is still what it was" ([
+    scenario "applies" "the line is changed and the rest kept" ([
+      when "the even mutant is applied" (\w -> W { text = (applied (calc ()) (&even_mutant ())).unwrap_or_default (), ...w }),
+      then "line 3 is changed, the file ends in a newline" (\w -> all ([contains (&w.text) "\neven n = n % 2 != 0\n", lacks (&w.text) "== 0", is_true (w.text.ends_with "n > 0\n")]))
+    ]),
+    scenario "no-newline" "a file without a final newline stays without one" ([
+      when "a mutant is applied to a one-line file" (\w -> W { text = (applied "even n = n % 2 == 0" (&Mutant { line = 1, ...even_mutant () })).unwrap_or_default (), ...w }),
+      then "it has no newline" (\w -> eq (w.text.as_str ()) "even n = n % 2 != 0")
+    ]),
+    outline "stale" "a changed file is refused" ([
+      ("x = 1\n", 3),
+      ("x = 1\n", 0),
+      ("a\nb\nc\n", 3),
+    ]) (\row -> [
+      when "the mutant is applied" (move \w -> W { flag = (applied row.0 (&Mutant { line = row.1, ...even_mutant () })).is_err (), ...w }),
+      then "it is refused" (\w -> is_true w.flag)
+    ]),
+  ]),
+  rule "verdicts" "a run's exit and output say killed, survived or uncompilable" ([
+    outline "verdict" "the verdict" ([
+      (0, "", Verdict::Survived),
+      (101, "FAIL calc/even", Verdict::Killed),
+      (1, "error: test failed", Verdict::Killed),
+      (101, "error[E0308]: mismatched types", Verdict::Uncompilable),
+      (101, "error: could not compile `x`", Verdict::Uncompilable),
+      (1, "error: VLT0102 expected an expression", Verdict::Uncompilable),
+      (-1, "", Verdict::Killed),
+    ]) (\row -> [
+      when "the verdict is given" (move \w -> W { verdict = Some (verdict_of row.0 row.1), ...w }),
+      then "it is the row's" (move \w -> eq w.verdict (Some row.2))
+    ]),
+  ]),
+  rule "run" "each mutant is run and the source put back" ([
+    scenario "killed-survived" "a mutant a scenario sees is killed; one behind a vacuous then survives" ([
+      when "mutants run on calc.vlt" (\w -> ran_on (space sees_even) (options ()) w),
+      then "line 3 killed, line 7 survived" (\w -> eq (verdicts w) (Vec::from ([(3, Verdict::Killed), (7, Verdict::Survived)]))),
+      then "calc.vlt is as it was" (\w -> eq (w.after.as_str ()) (calc ()))
+    ]),
+    scenario "order" "the command runs on the untouched source first, then once per mutant, each put back" ([
+      when "mutants run on calc.vlt" (\w -> ran_on (space sees_even) (options ()) w),
+      then "the log" (\w -> eq (w.log.clone ()) (words (&["run cargo test", "src/calc.vlt", "run cargo test", "src/calc.vlt", "src/calc.vlt", "run cargo test", "src/calc.vlt"])))
+    ]),
+    scenario "report" "the report lists each mutant, the survivor's line, and the tally" ([
+      when "mutants run on calc.vlt" (\w -> ran_on (space sees_even) (options ()) w),
+      when "the report is written" (\w -> W { text = report (&the_run (&w)), ...w }),
+      then "it is the report" (\w -> eq (w.text.as_str ()) "mutants: 2 of 2 candidates, seed 7\nKILLED        src/calc.vlt:3  == -> !=\nSURVIVED      src/calc.vlt:7  > -> >=  | positive n = n >= 0\nkilled 1, survived 1, uncompilable 0: 50.0% of 2 compiled killed\n")
+    ]),
+    outline "minimum" "--min passes at or above the share killed" ([
+      (0, true),
+      (50, true),
+      (51, false),
+    ]) (\row -> [
+      when "mutants run on calc.vlt" (\w -> ran_on (space sees_even) (options ()) w),
+      then "the minimum is met or not" (move \w -> eq (passed (&the_run w) row.0) row.1)
+    ]),
+    scenario "sample" "--sample 1 tries one of the two" ([
+      when "one mutant runs" (\w -> ran_on (space sees_even) (MutantsOptions { sample = 1, ...options () }) w),
+      then "one tried of two" (\w -> all ([len (&(the_run w).tried) 1, eq (the_run w).candidates 2]))
+    ]),
+    scenario "uncompilable" "a mutant that does not build is uncompilable, and no share is claimed" ([
+      when "mutants run with a build that breaks" (\w -> ran_on (space breaks) (MutantsOptions { include = "src/calc.vlt".to_string (), ...options () }) w),
+      then "both are uncompilable, no share, no pass" (\w -> all ([eq (verdicts w) (Vec::from ([(3, Verdict::Uncompilable), (7, Verdict::Uncompilable)])), eq (killed_tenths (&the_run w)) None, is_false (passed (&the_run w) 10)])),
+      when "the report is written" (\w -> W { text = report (&the_run (&w)), ...w }),
+      then "it says none compiled" (\w -> contains (&w.text) "UNCOMPILABLE  src/calc.vlt:3  == -> !=\nUNCOMPILABLE  src/calc.vlt:7  > -> >=\nkilled 0, survived 0, uncompilable 2: no mutant compiled\n")
+    ]),
+    scenario "red-first" "a command that fails on the untouched source stops the run" ([
+      when "mutants run with a command that always fails" (\w -> ran_on (space always_red) (options ()) w),
+      then "it says so" (\w -> err_has (&(w.got.clone ()).unwrap ()) "the command fails before any mutation (exit 1)"),
+      then "nothing was written" (\w -> eq (w.log.clone ()) (words (&["run cargo test"])))
+    ]),
+    scenario "bad-report" "a coverage report that is not JSON stops the run" ([
+      when "mutants run on a broken report" (\w -> ran_on (memory_space (&[("target/cov.json", "{{")]) sees_even false) (options ()) w),
+      then "it says so" (\w -> err_has (&(w.got.clone ()).unwrap ()) "the coverage report is not JSON")
+    ]),
+    scenario "no-report" "a missing coverage report stops the run" ([
+      when "mutants run without the report" (\w -> ran_on (space sees_even) (MutantsOptions { cov = "nope.json".to_string (), ...options () }) w),
+      then "it says which file" (\w -> err_has (&(w.got.clone ()).unwrap ()) "no such file: nope.json")
+    ]),
+    scenario "stale" "a mutant whose line changed is refused, and the file left alone" ([
+      when "a stale mutant runs" (\w -> W { got = None, text = (one_run (space sees_even) (Mutant { before = "other".to_string (), ...even_mutant () })).err ().unwrap_or_default (), ...w }),
+      then "it is refused" (\w -> contains (&w.text) "src/calc.vlt:3 is not the line it was")
+    ]),
+    scenario "one" "one mutant on its own: its verdict" ([
+      when "the even mutant runs" (\w -> W { verdict = (one_run (space sees_even) (even_mutant ())).ok ().map (\r -> r.1), ...w }),
+      then "it is killed" (\w -> eq w.verdict (Some Verdict::Killed))
+    ]),
+    scenario "interrupt" "an interrupted run still puts the source back" ([
+      when "a mutant runs on a hanging command and is interrupted" (\w -> W { text = interrupted (memory_space (&[("src/calc.vlt", calc ())]) sees_even true), ...w }),
+      then "it was interrupted" (\w -> eq (w.text.as_str ()) "Interrupt"),
+      when "the same is done, keeping the log and the file" (\w -> W { log = interrupted_log (), ...w }),
+      then "the mutant was written, then the original" (\w -> eq (w.log.clone ()) (words (&["src/calc.vlt", "src/calc.vlt", "even n = n % 2 == 0"])))
+    ]),
+    scenario "unrestored" "a source that cannot be put back stops the run as a defect" ([
+      when "the restoring write fails" (\w -> W { text = (unrestored (space sees_even)).err ().unwrap_or_default (), ...w }),
+      then "it is a defect naming the file" (\w -> all ([contains (&w.text) "Die", contains (&w.text) "could not put src/calc.vlt back: disk full: src/calc.vlt"]))
+    ]),
+  ]),
+  rule "command" "vbdd mutants on the command line and the disk" ([
+    outline "parse" "mutants takes its flags" ([
+      (["mutants", "--run", "cargo test", "--sample", "5", "--seed", "42", "--cov", "c.json", "--include", "src/*", "--min", "90"].to_vec (), Ok (Command::Mutants (MutantsOptions { run = "cargo test".to_string (), sample = 5, seed = 42, cov = "c.json".to_string (), include = "src/*".to_string (), min = 90 }))),
+      (["mutants"].to_vec (), Err ("mutants needs --run CMD: the command that runs the scenarios".to_string ())),
+      (["mutants", "--run", "x", "--sample", "many"].to_vec (), Err ("--sample many: not a number".to_string ())),
+    ]) (\row -> [
+      when "the words are parsed" (move \w -> W { parsed = Some (parse_args (&words (&row.0))), ...w }),
+      then "it is the row's" (move \w -> eq (w.parsed.clone ()) (Some (row.1.clone ())))
+    ]),
+    scenario "live-space" "on disk: read, write and sh -c" ([
+      having "a scratch directory" (\w -> W { dir = scratch "space", ...w }),
+      when "a file is written and read back" (\w -> W { text = (live_round (&w.dir)).unwrap_or_default (), ...w }),
+      then "it is what was written" (\w -> eq (w.text.as_str ()) "hi"),
+      when "a command runs" (\w -> W { ran = Some (live_run "echo out; echo err >&2; exit 3"), ...w }),
+      then "its exit code and both outputs" (\w -> eq (w.ran.clone ()) (Some (Ok ((3, "out\nerr\n".to_string ()))))),
+      when "a missing file is read" (\w -> W { text = (live_read (&format! ("{}/none", w.dir))).err ().unwrap_or_default (), ...w }),
+      then "it says it cannot read" (\w -> contains (&w.text) "cannot read"),
+      when "a file is written where a directory is missing" (\w -> W { text = (live_write (&format! ("{}/no/such/f", w.dir))).err ().unwrap_or_default (), ...w }),
+      then "it says it cannot write" (\w -> contains (&w.text) "cannot write")
+    ]),
+    scenario "binary" "vbdd mutants on disk: killed, survived, restored; --min decides the exit" ([
+      having "a scratch directory" (\w -> W { dir = scratch "binary", ...w }),
+      when "vbdd mutants runs with --min 50" (\w -> W { code = Some (main_args (crate::demo::demo_suite ()) (crate::demo::drivers ()) (mutants_args (&w.dir) "50")), ...w }),
+      then "it passes" (\w -> eq w.code (Some ExitCode::SUCCESS)),
+      then "the file is as it was" (\w -> eq (read (&format! ("{}/a.vlt", w.dir))) ("x = a == b\ny = true\n".to_string ())),
+      when "vbdd mutants runs with --min 100" (\w -> W { code = Some (main_args (crate::demo::demo_suite ()) (crate::demo::drivers ()) (mutants_args (&w.dir) "100")), ...w }),
+      then "it fails" (\w -> eq w.code (Some (ExitCode::from 1)))
+    ]),
+  ]),
+])

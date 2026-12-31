@@ -148,3 +148,31 @@ pub mod cli {
 pub mod live {
     include!(concat!(env!("OUT_DIR"), "/live.rs"));
 }
+
+#[cfg(feature = "e2e")]
+pub mod ports {
+    include!(concat!(env!("OUT_DIR"), "/ports.rs"));
+}
+
+#[cfg(feature = "e2e")]
+pub mod scan {
+    include!(concat!(env!("OUT_DIR"), "/scan.rs"));
+}
+
+#[cfg(feature = "e2e")]
+module! {
+    /// `vbdd convert`: a module's `test` blocks moved to its unit spec as raw scenarios.
+    pub convert
+}
+
+#[cfg(feature = "e2e")]
+module! {
+    /// `vbdd lint`: the forms of test the BDD rules forbid.
+    pub lint
+}
+
+#[cfg(feature = "e2e")]
+module! {
+    /// `vbdd mutants`: covered lines mutated, the scenarios run, the source put back.
+    pub mutants
+}

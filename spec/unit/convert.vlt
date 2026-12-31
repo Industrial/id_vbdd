@@ -1,0 +1,326 @@
+-- `vbdd convert`'s scenarios: a module's tests move to its spec as raw scenarios, the module
+-- keeps the rest, lib.rs wires module!, a rerun does nothing, and what it cannot read it refuses
+-- with nothing written. The fixture module is the fixture crate's (fixtures/crate), which the
+-- `tools-e2e` script also converts and builds for real.
+
+import std::process::ExitCode
+import super::{Converted, convert, convert_plan, title_of, slug_of, wire, wired_modules}
+import crate::cli::{Command, parse_args}
+import crate::live::convert_main
+
+-- What convert_plan gives: the writes and what it says, or why not.
+type Plan = Result (Vec (String, String), String) String
+
+-- | What a convert scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub src String
+  pub lib String
+  pub spec_exists bool
+  pub got (Option (Result (Option Converted) String))
+  pub files (Vec (String, String))
+  pub plan (Option Plan)
+  pub dir String
+  pub before (Vec String)
+  pub said (String, u8)
+  pub text String
+  pub parsed (Option (Result Command String))
+  pub code (Option ExitCode)
+
+sample : &'static str
+sample = include_str! (concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/crate/src/sample.vlt.in"))
+
+-- A crate root that declares `sample` the plain way.
+plain_lib : String
+plain_lib = "//! A crate.\n\npub mod sample {{\n    include!(concat!(env!(\"OUT_DIR\"), \"/sample.rs\"));\n}}\n\npub mod other {{\n    include!(concat!(env!(\"OUT_DIR\"), \"/other.rs\"));\n}}\n".to_string ()
+
+-- The fixture converted against the plain root.
+done : &W -> Converted
+done w = (w.got.clone ()).unwrap ().unwrap ().unwrap ()
+
+converted : W -> W
+converted w = W { got = Some (convert "sample" (&w.src) (&w.lib) w.spec_exists), ...w }
+
+the_sample : W -> W
+the_sample w = W { src = (sample ()).to_string (), lib = plain_lib (), ...w }
+
+refused : &W -> String
+refused w = (w.got.clone ()).unwrap ().err ().unwrap_or_default ()
+
+-- In-memory files for convert_plan.
+planned : W -> &[&str] -> W
+planned w files =
+  map = w.files.clone ()
+  exists = w.files.clone ()
+  wanted = (files.iter ().map (\f -> f.to_string ())).collect () : Vec String
+  W { plan = Some (convert_plan (&wanted) (move \p -> (map.iter ().find (\f -> f.0 == p)).map (\f -> f.1.clone ())) (move \p -> exists.iter ().any (\f -> f.0 == p))), ...w }
+
+plan_writes : &W -> Vec String
+plan_writes w = ((plan_of w).0.iter ().map (\x -> x.0.clone ())).collect ()
+
+plan_of : &W -> (Vec (String, String), String)
+plan_of w = (w.plan.clone ()).unwrap ().unwrap_or_default ()
+
+-- A scratch crate on disk: src/sample.vlt and src/lib.rs.
+scratch_crate : &str -> String
+scratch_crate name =
+  dir = std::env::temp_dir ().join "id_vbdd-convert-{std::process::id ()}-{name}"
+  _gone = std::fs::remove_dir_all (&dir)
+  (std::fs::create_dir_all (dir.join "src")).unwrap ()
+  (std::fs::write (dir.join "src/sample.vlt") (sample ())).unwrap ()
+  (std::fs::write (dir.join "src/lib.rs") (plain_lib ())).unwrap ()
+  dir.to_string_lossy ().into_owned ()
+
+-- The crate's files' texts: src/sample.vlt, src/lib.rs, spec/unit/sample.vlt ("" when missing).
+snapshot : &str -> Vec String
+snapshot dir = (["src/sample.vlt", "src/lib.rs", "spec/unit/sample.vlt"].iter ().map (\f -> (std::fs::read_to_string "{dir}/{f}").unwrap_or_default ())).collect ()
+
+words : &[&str] -> Vec String
+words xs = (xs.iter ().map (\x -> x.to_string ())).collect ()
+
+-- | `vbdd convert`'s scenarios.
+pub suite : Suite W
+suite = feature "convert" "Tests move to the unit spec as raw scenarios" ([
+  rule "moves" "the tests and test-only items move, the rest stays" ([
+    scenario "count" "all five tests of the fixture move" ([
+      having "the fixture module" the_sample,
+      when "it is converted" converted,
+      then "five tests moved" (\w -> eq (done w).tests 5)
+    ]),
+    scenario "src-keeps" "src keeps its items and loses every test and test-only item" ([
+      having "the fixture module" the_sample,
+      when "it is converted" converted,
+      then "no test, no @cfg test, the rest kept" (\w -> all ([
+        is_false ((done w).src.lines ().any (\l -> l.starts_with "test ")),
+        lacks (&(done w).src) "@cfg test",
+        lacks (&(done w).src) "quadruple",
+        lacks (&(done w).src) "The plainest test",
+        contains (&(done w).src) "pub fn tripled(x: i64) -> i64 {{\n    x * 3\n}}\n\"\"\"\n",
+        contains (&(done w).src) "braces = \"{{{{\\\"a\\\":1}}}}\"\n",
+      ]))
+    ]),
+    scenario "src-tidy" "src ends in one newline, with no run of blank lines" ([
+      having "the fixture module" the_sample,
+      when "it is converted" converted,
+      then "it is tidy" (\w -> all ([
+        lacks (&(done w).src) "\n\n\n",
+        is_true ((done w).src.ends_with "\"\"\"\n"),
+      ]))
+    ]),
+    scenario "raw-rows" "the spec has one raw scenario per test, slugged from its title" ([
+      having "the fixture module" the_sample,
+      when "it is converted" converted,
+      then "the rows are in order" (\w -> contains (&(done w).spec) "  rule \"converted\" \"its tests, as they were\" ([\n    raw \"double-doubles\" \"double doubles\" (\\-> raw_1 ()),\n    raw \"bindings-carry-values-from-line-to-line\" \"bindings carry values from line to line\" (\\-> raw_2 ()),\n    raw \"a-helper-only-the-tests-use\" \"a helper only the tests use\" (\\-> raw_3 ()),\n    raw \"a-rust-item-from-a-triple-quoted-block\" \"a rust item from a triple-quoted block\" (\\-> raw_4 ()),\n    raw \"braces-in-strings-are-not-blocks\" \"braces in strings are not blocks\" (\\-> raw_5 ()),\n  ]),\n])\n")
+    ]),
+    scenario "bodies" "each body is a function, verbatim, ending in ()" ([
+      having "the fixture module" the_sample,
+      when "it is converted" converted,
+      then "the bodies are as they were" (\w -> all ([
+        contains (&(done w).spec) "-- The plainest test: one assert.\nraw_1 : ()\nraw_1 =\n  assert! \\-> double 2 == 4\n  ()\n",
+        contains (&(done w).spec) "raw_5 : ()\nraw_5 =\n  want = \"{{{{\\\"a\\\":1}}}}\"\n  assert! \\-> braces () == want\n  assert! \\-> \"{{double 2}}\" == \"4\"\n  ()\n",
+      ]))
+    ]),
+    scenario "imports" "the spec imports from super what the bodies use of the module" ([
+      having "the fixture module" the_sample,
+      when "it is converted" converted,
+      then "the module's names, not the helper's" (\w -> contains (&(done w).spec) "\nimport super::{{braces, double, tripled}}\n")
+    ]),
+    scenario "helpers" "test-only items move to the spec without @cfg test" ([
+      having "the fixture module" the_sample,
+      when "it is converted" converted,
+      then "they are in the spec" (\w -> all ([
+        contains (&(done w).spec) "import std::collections::BTreeMap\n",
+        contains (&(done w).spec) "-- Four times, from double: only the tests use it.\nquadruple : i64 -> i64\nquadruple x = double (double x)\n",
+        lacks (&(done w).spec) "@cfg",
+      ]))
+    ]),
+    scenario "world" "the spec has a world and a suite for module!" ([
+      having "the fixture module" the_sample,
+      when "it is converted" converted,
+      then "W and suite are there" (\w -> all ([
+        contains (&(done w).spec) "@derive Debug Clone Default\npub data W = W\n",
+        contains (&(done w).spec) "pub suite : Suite W\nsuite = feature \"sample\" \"src/sample.vlt\" ([\n",
+      ]))
+    ]),
+  ]),
+  rule "wires" "lib.rs wires the module with module!" ([
+    scenario "plain" "a plain mod becomes module!, the others stay" ([
+      having "the fixture module" the_sample,
+      when "it is converted" converted,
+      then "lib.rs has module!(pub sample)" (\w -> eq ((done w).lib.as_str ()) "//! A crate.\n\nid_vbdd::module!(pub sample);\n\npub mod other {{\n    include!(concat!(env!(\"OUT_DIR\"), \"/other.rs\"));\n}}\n")
+    ]),
+    scenario "docs" "doc comments go inside module!, attributes stay outside" ([
+      when "a documented, cfg'd mod is wired" (\w -> W { text = (wire "m" "#[cfg(test)]\n/// The m.\npub(crate) mod m {{ include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\")); }}\n").unwrap_or_default (), ...w }),
+      then "the doc is inside" (\w -> eq (w.text.as_str ()) "#[cfg(test)]\nid_vbdd::module! {{\n    /// The m.\n    pub(crate) m\n}}\n")
+    ]),
+    scenario "self" "inside id_vbdd, the macro is plain module!" ([
+      when "a private mod is wired where macro_rules! module is" (\w -> W { text = (wire "m" "macro_rules! module {{}}\nmod m {{\n    include!(concat!(env!(\"OUT_DIR\"), \"/m.rs\"));\n}}\n").unwrap_or_default (), ...w }),
+      then "it is module!(m)" (\w -> eq (w.text.as_str ()) "macro_rules! module {{}}\nmodule!(m);\n")
+    ]),
+    scenario "wired" "a module already wired is left as it is" ([
+      when "it is wired again" (\w -> W { text = (wire "unit" "module! {{\n    /// Doc.\n    pub unit\n}}\n").unwrap_or_default (), ...w }),
+      then "it is unchanged" (\w -> eq (w.text.as_str ()) "module! {{\n    /// Doc.\n    pub unit\n}}\n")
+    ]),
+    outline "names" "the modules module! wires, and not a macro's $m" ([
+      ("id_vbdd::module!(pub a);\nmodule! {{ /// d\n pub(crate) b }}\nmodule!(c, world = X);", ["a", "b", "c"].to_vec ()),
+      ("macro_rules! module {{ ($m:ident) => {{ $crate::module!($m, world = W); }} }}", Vec::new ()),
+      ("module!", Vec::new ()),
+      ("module!;", Vec::new ()),
+    ]) (\row -> [
+      when "the modules are read" (move \w -> W { before = wired_modules row.0, ...w }),
+      then "they are the row's" (move \w -> eq (w.before.clone ()) (words (&row.1)))
+    ]),
+  ]),
+  rule "again" "a rerun changes nothing" ([
+    scenario "rerun" "the converted src, its spec there, has nothing to move" ([
+      having "the fixture module" the_sample,
+      when "it is converted" converted,
+      when "its new src is converted again" (\w -> W { src = (done (&w)).src, lib = (done (&w)).lib, spec_exists = true, ...w }),
+      when "it is converted" converted,
+      then "nothing to do" (\w -> eq (w.got.clone ()) (Some (Ok None)))
+    ]),
+    scenario "no-tests" "a module without tests has nothing to move" ([
+      having "a module without tests" (\w -> W { src = "-- | One.\npub one : i64\none = 1\n".to_string (), lib = plain_lib (), ...w }),
+      when "it is converted" converted,
+      then "nothing to do" (\w -> eq (w.got.clone ()) (Some (Ok None)))
+    ]),
+  ]),
+  rule "refuses" "what convert cannot read it refuses, and says why" ([
+    outline_named "why" "the refusal names the trouble" ([
+      ("unclosed", ("rust \"\"\"\nfn x() {{}}\n", false, "a \"\"\" block is never closed")),
+      ("title", ("test \"oops\n  assert! \\-> true\n", false, "src/sample.vlt:1: cannot read this test's title")),
+      ("no-body", ("one : i64\none = 1\n\ntest \"empty\"\n", false, "src/sample.vlt:4: the test has no body")),
+      ("dangling", ("one : i64\none = 1\n@cfg test\n", false, "src/sample.vlt:3: @cfg test with no item after it")),
+      ("spec-there", ("test \"t\"\n  assert! \\-> true\n", true, "spec/unit/sample.vlt exists")),
+    ]) (\row -> [
+      having "the source" (move \w -> W { src = row.0.to_string (), lib = plain_lib (), spec_exists = row.1, ...w }),
+      when "it is converted" converted,
+      then "it is refused, saying why" (move \w -> contains (&refused w) row.2)
+    ]),
+    scenario "no-mod" "a crate root without the mod to wire is refused" ([
+      having "a test and a root without mod sample" (\w -> W { src = "test \"t\"\n  assert! \\-> true\n".to_string (), lib = "pub mod other {{}}\n".to_string (), ...w }),
+      when "it is converted" converted,
+      then "it says what it looked for" (\w -> contains (&refused w) "src/lib.rs: no `mod sample {{ include!(")
+    ]),
+  ]),
+  rule "words" "titles and slugs" ([
+    outline "titles" "a test's title, or none" ([
+      ("test \"a b\"", Some "a b"),
+      ("test \"say \\\"hi\\\"\"", Some "say \\\"hi\\\""),
+      ("test \"a\" \"b\"", None),
+      ("test x", None),
+      ("tested", None),
+    ]) (\row -> [
+      when "the title is read" (move \w -> W { text = (title_of row.0).unwrap_or ("NONE".to_string ()), ...w }),
+      then "it is the row's" (move \w -> eq (w.text.clone ()) ((row.1.unwrap_or "NONE").to_string ()))
+    ]),
+    outline "slugs" "a title's slug" ([
+      ("Double  doubles!", "double-doubles"),
+      ("--", "test"),
+      ("a {{b}} c", "a-b-c"),
+    ]) (\row -> [
+      when "the slug is made" (move \w -> W { text = slug_of row.0, ...w }),
+      then "it is the row's" (move \w -> eq (w.text.as_str ()) row.1)
+    ]),
+    scenario "repeats" "titles that slug alike get -2, -3" ([
+      having "a module with three alike titles" (\w -> W { src = "test \"same\"\n  assert! \\-> true\n\ntest \"Same\"\n  assert! \\-> true\n\ntest \"same!\"\n  assert! \\-> true\n".to_string (), lib = plain_lib (), ...w }),
+      when "it is converted" converted,
+      then "the slugs are unique" (\w -> all ([
+        contains (&(done w).spec) "raw \"same\" \"same\"",
+        contains (&(done w).spec) "raw \"same-2\" \"Same\"",
+        contains (&(done w).spec) "raw \"same-3\" \"same!\"",
+      ]))
+    ]),
+    scenario "braced-title" "a title's braces stay text in the spec" ([
+      having "a test whose title has braces" (\w -> W { src = "test \"a {{b}}\"\n  assert! \\-> true\n".to_string (), lib = plain_lib (), ...w }),
+      when "it is converted" converted,
+      then "they are doubled" (\w -> contains (&(done w).spec) "raw \"a-b\" \"a {{{{b}}}}\"")
+    ]),
+  ]),
+  rule "plan" "convert FILE... writes every module or nothing" ([
+    scenario "writes" "a module's src, its new spec and the root are written" ([
+      having "a crate in memory" (\w -> W { files = Vec::from ([("x/src/sample.vlt".to_string (), (sample ()).to_string ()), ("x/src/lib.rs".to_string (), plain_lib ())]), ...w }),
+      when "it is planned" (\w -> planned w (&["x/src/sample.vlt"])),
+      then "three files are written" (\w -> eq (plan_writes w) (words (&["x/spec/unit/sample.vlt", "x/src/sample.vlt", "x/src/lib.rs"]))),
+      then "it says what moved" (\w -> eq ((plan_of w).1) ("x/src/sample.vlt: 5 test(s) moved to x/spec/unit/sample.vlt as raw scenarios; module!(sample) in x/src/lib.rs\n".to_string ()))
+    ]),
+    scenario "main-rs" "a binary crate's root is src/main.rs, and two modules share it" ([
+      having "a binary crate with two modules" (\w -> W { files = Vec::from ([("src/a.vlt".to_string (), "test \"t\"\n  assert! \\-> true\n".to_string ()), ("src/b.vlt".to_string (), "test \"u\"\n  assert! \\-> true\n".to_string ()), ("src/main.rs".to_string (), "mod a {{\n    include!(concat!(env!(\"OUT_DIR\"), \"/a.rs\"));\n}}\nmod b {{\n    include!(concat!(env!(\"OUT_DIR\"), \"/b.rs\"));\n}}\n".to_string ())]), ...w }),
+      when "both are planned" (\w -> planned w (&["src/a.vlt", "src/b.vlt"])),
+      then "main.rs is written once, with both wired" (\w -> eq (plan_writes w) (words (&["spec/unit/a.vlt", "src/a.vlt", "spec/unit/b.vlt", "src/b.vlt", "src/main.rs"]))),
+      then "both are wired" (\w -> contains (&(plan_of w).0[4].1) "id_vbdd::module!(a);\nid_vbdd::module!(b);\n")
+    ]),
+    scenario "nothing" "a module without tests is said, not written" ([
+      having "a module without tests" (\w -> W { files = Vec::from ([("src/a.vlt".to_string (), "one : i64\none = 1\n".to_string ()), ("src/lib.rs".to_string (), String::new ())]), ...w }),
+      when "it is planned" (\w -> planned w (&["src/a.vlt"])),
+      then "nothing is written" (\w -> eq (w.plan.clone ()) (Some (Ok ((Vec::new (), "src/a.vlt: no tests to move\n".to_string ())))))
+    ]),
+    outline_named "refuses" "one refusal and nothing is written" ([
+      ("not-src", ("lib/a.vlt", "lib/a.vlt is not a src/<m>.vlt file")),
+      ("not-vlt", ("src/a.rs", "src/a.rs is not a src/<m>.vlt file")),
+      ("bad-name", ("src/a-b.vlt", "src/a-b.vlt is not a src/<m>.vlt file")),
+      ("glued", ("xsrc/a.vlt", "xsrc/a.vlt is not a src/<m>.vlt file")),
+      ("unread", ("src/gone.vlt", "cannot read src/gone.vlt")),
+      ("no-root", ("y/src/a.vlt", "no y/src/lib.rs or y/src/main.rs declares a")),
+    ]) (\row -> [
+      having "a few files" (\w -> W { files = Vec::from ([("lib/a.vlt".to_string (), String::new ()), ("src/a.rs".to_string (), String::new ()), ("src/a-b.vlt".to_string (), String::new ()), ("xsrc/a.vlt".to_string (), String::new ()), ("y/src/a.vlt".to_string (), String::new ()), ("src/ok.vlt".to_string (), "test \"t\"\n  assert! \\-> true\n".to_string ()), ("src/lib.rs".to_string (), "mod ok {{ include!(concat!(env!(\"OUT_DIR\"), \"/ok.rs\")); }}\n".to_string ())]), ...w }),
+      when "a good file and the row's are planned" (move \w -> planned w (&["src/ok.vlt", row.0])),
+      then "it is refused" (move \w -> eq (w.plan.clone ()) (Some (Err row.1.to_string ())))
+    ]),
+  ]),
+  rule "command" "vbdd convert on the command line and the disk" ([
+    outline "parse" "convert takes files" ([
+      (["convert", "src/a.vlt"].to_vec (), Ok (Command::Convert (words (&["src/a.vlt"])))),
+      (["convert"].to_vec (), Err "convert needs the src/<m>.vlt files to convert".to_string ()),
+    ]) (\row -> [
+      when "the words are parsed" (move \w -> W { parsed = Some (parse_args (&words (&row.0))), ...w }),
+      then "it is the row's" (move \w -> eq (w.parsed.clone ()) (Some (row.1.clone ())))
+    ]),
+    scenario "disk" "on disk: the files written, then a rerun is a no-op" ([
+      having "a scratch crate" (\w -> W { dir = scratch_crate "disk", ...w }),
+      when "it is converted" (\w -> W { said = convert_main (&[format! ("{}/src/sample.vlt", w.dir)]), ...w }),
+      then "it passed" (\w -> eq w.said.1 0),
+      then "src has no test and the spec is there" (\w -> all ([
+        lacks (&(snapshot (&w.dir))[0]) "\ntest \"",
+        contains (&(snapshot (&w.dir))[1]) "id_vbdd::module!(pub sample);",
+        contains (&(snapshot (&w.dir))[2]) "raw \"double-doubles\"",
+      ])),
+      when "the files are kept" (\w -> W { before = snapshot (&w.dir), ...w }),
+      when "it is converted again" (\w -> W { said = convert_main (&[format! ("{}/src/sample.vlt", w.dir)]), ...w }),
+      then "it passed, saying so" (\w -> eq (w.said.clone ()) (format! ("{}/src/sample.vlt: no tests to move\n", w.dir), 0)),
+      then "nothing changed" (\w -> eq (snapshot (&w.dir)) (w.before.clone ()))
+    ]),
+    scenario "refusal" "on disk: a refusal exits 2 and writes nothing" ([
+      having "a scratch crate with a broken test" (\w -> W { dir = scratch_crate "refusal", ...w }),
+      when "the module gets a broken title" (\w -> W { before = broken_title (&w.dir), ...w }),
+      when "it is converted" (\w -> W { said = convert_main (&[format! ("{}/src/sample.vlt", w.dir)]), ...w }),
+      then "exit 2, saying why" (\w -> all ([eq w.said.1 2, contains (&w.said.0) "cannot read this test's title", contains (&w.said.0) "nothing written"])),
+      then "nothing changed" (\w -> eq (snapshot (&w.dir)) (w.before.clone ()))
+    ]),
+    scenario "write-fails" "on disk: a write that fails exits 1" ([
+      having "a scratch crate whose spec directory is a file" (\w -> W { dir = scratch_crate "blocked", ...w }),
+      when "spec is a file" (\w -> W { text = spec_blocked (&w.dir), ...w }),
+      when "it is converted" (\w -> W { said = convert_main (&[format! ("{}/src/sample.vlt", w.dir)]), ...w }),
+      then "exit 1, saying what it could not write" (\w -> all ([eq w.said.1 1, contains (&w.said.0) "convert: cannot make the directory"]))
+    ]),
+    scenario "exit" "the binary's exit code is convert's" ([
+      when "vbdd convert runs on a file that is not a module" (\w -> W { code = Some (main_with_args (&["convert", "nowhere.txt"])), ...w }),
+      then "it exits 2" (\w -> eq w.code (Some (ExitCode::from 2)))
+    ]),
+  ]),
+])
+
+main_with_args : &[&str] -> ExitCode
+main_with_args xs = crate::live::main_args (crate::demo::demo_suite ()) (crate::demo::drivers ()) (words xs)
+
+-- The crate's module given a test whose title is never closed; the files as they then are.
+broken_title : &str -> Vec String
+broken_title dir =
+  (std::fs::write (format! ("{}/src/sample.vlt", dir)) (format! ("{}test \"broken\n", sample ()))).unwrap ()
+  snapshot dir
+
+-- A file where the crate's spec directory would be.
+spec_blocked : &str -> String
+spec_blocked dir =
+  (std::fs::write (format! ("{}/spec", dir)) "x").unwrap ()
+  String::new ()

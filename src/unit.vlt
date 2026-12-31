@@ -101,6 +101,22 @@ when_try title f = WhenTry (title.to_string ()) (Box::new f)
 pub then : given <W> &str -> (impl 'static + Fn(&W) -> Check) -> Step W
 then title f = Then (title.to_string ()) (Box::new f)
 
+-- | A test as `vbdd convert` moved it: one scenario whose only step runs the old body (a panic,
+-- | as from `assert!`, fails it). `vbdd lint` refuses raw scenarios: restructure each into
+-- | having / when / then.
+pub raw : given <W, F: 'static + Fn()> &str -> &str -> F -> Node W
+raw slug title body = One (Scenario {
+  slug = slug.to_string (),
+  title = title.to_string (),
+  steps = Vec::from ([When ("the test as it was".to_string ()) (Box::new (move \w -> ran (&body) w))]),
+})
+
+-- The world after running a raw body: the same world.
+ran : given <W, F: Fn()> &F -> W -> W
+ran body w =
+  body ()
+  w
+
 -- | A scenario: a slug, a title and its steps.
 pub scenario : given <W, const N: usize> &str -> &str -> [Step W; N] -> Node W
 scenario slug title steps = One (Scenario {

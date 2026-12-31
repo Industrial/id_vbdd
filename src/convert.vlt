@@ -1,0 +1,424 @@
+-- `vbdd convert`: a src module's `test` blocks move to its unit spec, `spec/unit/<m>.vlt`, as raw
+-- scenarios that run each body as it was, so behaviour is kept by construction. With them go
+-- the module's test-only items (`@cfg test`: helpers, imports), and src/lib.rs's `mod m` becomes
+-- `id_vbdd::module!(pub m)`. The spec imports from `super` the names the bodies use that the
+-- module defines or imports. Agents then restructure each raw scenario into having / when /
+-- then; `vbdd lint` refuses raw ones.
+--
+-- It reads text, not a syntax tree: Voltaic's top level is the lines that start in column 0, and
+-- a test is the block that starts `test "…"`. What it cannot read it refuses, and then nothing
+-- is written. A module with nothing left to move is a no-op, so a rerun changes nothing.
+
+import std::collections::BTreeSet
+
+import crate::scan::{blocks, names_used, triple_inner}
+
+-- | What `vbdd convert` makes of one module: its new src, its spec, the new crate root
+-- | (lib.rs), and how many tests moved.
+@derive Debug Clone PartialEq Eq
+pub data Converted
+  -- | src/<m>.vlt without its tests and test-only items.
+  pub src String
+  -- | spec/unit/<m>.vlt: the raw scenarios.
+  pub spec String
+  -- | The crate root with `module!` wiring m.
+  pub lib String
+  -- | How many `test` blocks moved.
+  pub tests usize
+
+-- What a top-level block is to the converter.
+@derive Debug Clone PartialEq Eq
+data Part
+  = Kept
+  | Test String
+  | Helper
+
+-- | Converts module `m`: `src` is src/<m>.vlt, `lib` the crate root that declares m, and
+-- | `spec_exists` says whether spec/unit/<m>.vlt is there. `Ok None`: nothing to move.
+-- | `Err`: refused, with why; nothing is to be written.
+pub convert : &str -> &str -> &str -> bool -> Result (Option Converted) String
+convert m src lib spec_exists =
+  lines = (src.lines ().map (\l -> l.to_string ())).collect () : Vec String
+  (inner, open) = triple_inner (&lines)
+  | open = Err "src/{m}.vlt: a \"\"\" block is never closed"
+  | _    =
+    parts = (parted m (&lines) (&blocks (&lines) (&inner)))?
+    moved = (parts.iter ().filter (\p -> p.2 != Part::Kept)).count ()
+    | moved == 0  = Ok None
+    | spec_exists = Err "src/{m}.vlt has tests to move, but spec/unit/{m}.vlt exists: convert writes a new spec only"
+    | _           =
+      wired = (wire m lib)?
+      Ok (Some (Converted {
+        src = kept_src (&lines) (&parts),
+        spec = spec_of m (&lines) (&inner) (&parts),
+        lib = wired,
+        tests = (parts.iter ().filter (\p -> p.2 is Part::Test _)).count (),
+      }))
+
+-- | What `vbdd convert FILE...` writes, (path, text), and what it says; or why it refuses, and
+-- | then nothing is written. `read` gives a file's text, `exists` whether a path is there.
+pub convert_plan : given <F: Fn(&str) -> Option<String>, G: Fn(&str) -> bool> &[String] -> F -> G -> Result (Vec (String, String), String) String
+convert_plan files read exists =
+  mut writes = Vec::new () : Vec (String, String)
+  mut libs = Vec::new () : Vec (String, String, bool)
+  mut said = String::new ()
+  mut it = files.iter ()
+  loop
+    Some f = it.next () else break
+    (root, m) = ((module_of f).ok_or ("{f} is not a src/<m>.vlt file"))?
+    src = ((read f).ok_or ("cannot read {f}"))?
+    lib_path = ((lib_of (&root) (&read)).ok_or ("no {root}src/lib.rs or {root}src/main.rs declares {m}"))?
+    known = libs.iter ().position (\l -> l.0 == lib_path)
+    lib = ((known.map (\k -> libs[k].1.clone ())).or (read (&lib_path))).unwrap_or_default ()
+    spec_path = "{root}spec/unit/{m}.vlt"
+    done = (convert (&m) (&src) (&lib) (exists (&spec_path)))?
+    | done is Some c =
+      writes.push ((spec_path.clone (), c.spec))
+      writes.push ((f.clone (), c.src))
+      said.push_str (&"{f}: {c.tests} test(s) moved to {spec_path} as raw scenarios; module!({m}) in {lib_path}\n")
+      | known is Some k = libs[k] := (lib_path, c.lib, true)
+      | _               = libs.push ((lib_path, c.lib, true))
+    | _ = said.push_str (&"{f}: no tests to move\n")
+  changed = ((libs.into_iter ().filter (\l -> l.2)).map (\l -> (l.0, l.1))).collect () : Vec (String, String)
+  Ok (([writes, changed].concat (), said))
+
+-- `<root>src/<m>.vlt`: the crate root (`""` or ending in `/`) and the module.
+module_of : &str -> Option (String, String)
+module_of path =
+  stem = (path.strip_suffix ".vlt")?
+  at = (stem.rfind "src/")?
+  m = &stem[at + 4..stem.len ()]
+  root = &stem[0..at]
+  | m.is_empty () || !(m.chars ().all (\c -> c.is_alphanumeric () || c == '_')) || !(root.is_empty () || root.ends_with '/') = None
+  | _ = Some ((root.to_string (), m.to_string ()))
+
+-- The crate root file: src/lib.rs, else src/main.rs.
+lib_of : given <F: Fn(&str) -> Option<String>> &str -> &F -> Option String
+lib_of root read =
+  lib = "{root}src/lib.rs"
+  main = "{root}src/main.rs"
+  | (read (&lib)).is_some ()  = Some lib
+  | (read (&main)).is_some () = Some main
+  | _                         = None
+
+-- The blocks as parts: (first line, line after the last, what it is). A test or helper takes
+-- the `--` comment lines right above it along.
+parted : &str -> &[String] -> &[(usize, usize)] -> Result (Vec (usize, usize, Part)) String
+parted m lines bs =
+  mut parts = Vec::new () : Vec (usize, usize, Part)
+  mut j = 0 : usize
+  loop
+    | j >= bs.len () = break
+    b = bs[j]
+    first = lines[b.0].trim_end ()
+    is_test = first.starts_with "test " || first == "test"
+    | is_test && (title_of first).is_none () = return Err "src/{m}.vlt:{b.0 + 1}: cannot read this test's title: {first}"
+    | is_test && (lines[b.0 + 1..b.1].iter ()).all (\l -> l.trim ().is_empty ()) = return Err "src/{m}.vlt:{b.0 + 1}: the test has no body"
+    | is_test =
+      parts.push ((b.0, b.1, Part::Test ((title_of first).unwrap_or_default ())))
+      j += 1
+    | first == "@cfg test" =
+      last = ((helper_end lines bs j).ok_or ("src/{m}.vlt:{b.0 + 1}: @cfg test with no item after it"))?
+      parts.push ((b.0, bs[last].1, Part::Helper))
+      j := last + 1
+    | _ =
+      parts.push ((b.0, b.1, Part::Kept))
+      j += 1
+  Ok (with_comments lines parts)
+
+-- The last block of the item a `@cfg test` at block `j` marks: attributes, the item, and the
+-- equations under a signature (blocks that start with the same name).
+helper_end : &[String] -> &[(usize, usize)] -> usize -> Option usize
+helper_end lines bs j =
+  k = j + 1 + ((bs[j + 1..bs.len ()].iter ().take_while (\b -> lines[b.0].starts_with '@')).count ())
+  | k >= bs.len () = None
+  | _              =
+    name = item_name (&lines[bs[k].0])
+    single = name.is_empty () || lines[bs[k].0].starts_with "import"
+    more = (bs[k + 1..bs.len ()].iter ().take_while (\b -> !single && item_name (&lines[b.0]) == name)).count ()
+    Some (k + more)
+
+-- Each moved part takes along the comment lines (column 0 `--`, each a part of its own) right
+-- above it, with no blank line between.
+with_comments : &[String] -> Vec (usize, usize, Part) -> Vec (usize, usize, Part)
+with_comments lines parts =
+  mut out = Vec::new () : Vec (usize, usize, Part)
+  mut it = parts.into_iter ()
+  loop
+    Some p = it.next () else break
+    | p.2 == Part::Kept = out.push (p)
+    | _                 =
+      n = comments_above lines (&out) p.0
+      start = ((out.get (out.len () - n)).map (\q -> q.0)).unwrap_or p.0
+      out.truncate (out.len () - n)
+      out.push ((start, p.1, p.2))
+  out
+
+-- How many of the last parts are single comment lines that run up to line `start`.
+comments_above : &[String] -> &[(usize, usize, Part)] -> usize -> usize
+comments_above lines out start = ((0..out.len ()).take_while (\k -> comment_at lines out start (*k))).count ()
+
+-- Whether the part `k` from the end is a single comment line right above the one after it.
+comment_at : &[String] -> &[(usize, usize, Part)] -> usize -> usize -> bool
+comment_at lines out start k =
+  q = &out[out.len () - 1 - k]
+  above = ((out.get (out.len () - k)).map (\r -> r.0)).unwrap_or start
+  q.2 == Part::Kept && q.1 == above && q.0 + 1 == q.1 && lines[q.0].starts_with "--"
+
+-- | A test's title from its first line, `test "…"`: the text between the quotes.
+pub title_of : &str -> Option String
+title_of line =
+  after = (line.strip_prefix "test")?
+  quoted = (after.trim ().strip_prefix '"')?
+  inner = (quoted.strip_suffix '"')?
+  | unescaped_quote inner = None
+  | _                     = Some (inner.to_string ())
+
+unescaped_quote : &str -> bool
+unescaped_quote t = ((t.replace "\\\\" "").replace "\\\"" "").contains '"'
+
+-- | The name a top-level line defines, or `""`: `pub name : …`, `name x = …`, `data Name`, …
+pub item_name : &str -> String
+item_name line =
+  bare = (((line.strip_prefix "pub(crate) ").or (line.strip_prefix "pub ")).or (line.strip_prefix "export ")).unwrap_or line
+  words = bare.split_whitespace ().collect () : Vec (&str)
+  head = words.first ().copied ().unwrap_or ""
+  | ["data", "newtype", "type", "class", "const", "static"].contains (&head) = ident ((words.get 1).copied ().unwrap_or "")
+  | ["import", "instance", "rust", "test"].contains (&head)               = String::new ()
+  | _                                                                      = ident head
+
+-- The identifier a word starts with.
+ident : &str -> String
+ident word = (word.chars ().take_while (\c -> c.is_alphanumeric () || *c == '_')).collect ()
+
+-- | The names an `import` line brings in: `import a::b::{x, y as z}` brings x and z.
+pub import_names : &str -> Vec String
+import_names line =
+  rest = ((line.strip_prefix "import ").unwrap_or "").trim ()
+  | rest.contains '{' =
+    head = ((rest.split '{').next ().unwrap_or "").trim_end_matches "::"
+    inside = (((rest.split '{').nth 1).unwrap_or "").trim_end_matches '}'
+    ((inside.split ',').filter_map (\p -> imported head (p.trim ()))).collect ()
+  | rest.is_empty () = Vec::new ()
+  | _                = (imported "" rest).into_iter ().collect ()
+
+-- One imported path's name: after ` as `, or its last segment (`self`: the path's).
+imported : &str -> &str -> Option String
+imported head part =
+  named = ((part.rsplit " as ").next ().unwrap_or part).trim ()
+  last = (named.rsplit "::").next ().unwrap_or named
+  | part.is_empty () || last == "*" = None
+  | last == "self"                  = (head.rsplit "::").next ().map (\h -> h.to_string ())
+  | _                               = Some (last.to_string ())
+
+-- The names the kept code of a module defines or imports, which a spec can import from super.
+defined : &[String] -> &[bool] -> &[(usize, usize, Part)] -> BTreeSet String
+defined lines inner parts =
+  kept = (parts.iter ().filter (\p -> p.2 == Part::Kept)).collect () : Vec (&(usize, usize, Part))
+  (kept.iter ().flat_map (\p -> block_names lines inner p.0 p.1)).collect ()
+
+-- What one kept block defines: its item (or imports), a data's variants, the Rust items of a
+-- `rust """` block.
+block_names : &[String] -> &[bool] -> usize -> usize -> Vec String
+block_names lines inner from to =
+  first = &lines[from]
+  own =
+    | first.starts_with "import " = import_names first
+    | _                           = named_item first
+  variants = ((from + 1..to).filter_map (\i -> variant_of (&lines[i]) (first.contains "data "))).collect () : Vec String
+  rusts = ((from..to).filter_map (\i -> rust_item (&lines[i]) inner[i])).collect () : Vec String
+  [own, variants, rusts].concat ()
+
+-- The item a line defines, as a list: empty when it defines none.
+named_item : &str -> Vec String
+named_item line =
+  name = item_name line
+  | name.is_empty () = Vec::new ()
+  | _                = [name].to_vec ()
+
+-- A data's variant line, `  = Name …` or `  | Name …`: its name.
+variant_of : &str -> bool -> Option String
+variant_of line is_data =
+  t = line.trim_start ()
+  rest = (t.strip_prefix "= ").or (t.strip_prefix "| ")
+  name = rest.map ident
+  name.filter (\n -> is_data && n.chars ().next ().is_some_and (\c -> c.is_uppercase ()))
+
+-- An item a line of a `rust """` block defines: `fn name`, `struct Name`, …
+rust_item : &str -> bool -> Option String
+rust_item line inner =
+  t = (line.trim_start ().strip_prefix "pub ").unwrap_or (line.trim_start ())
+  kinds = ["fn ", "struct ", "enum ", "const ", "static ", "type "]
+  found = kinds.iter ().find_map (\k -> t.strip_prefix k)
+  (found.map ident).filter (\n -> inner && !n.is_empty ())
+
+-- The names the moved code uses, less those it defines itself.
+moved_names : &[String] -> &[(usize, usize, Part)] -> BTreeSet String
+moved_names lines parts =
+  moved = (parts.iter ().filter (\p -> p.2 != Part::Kept)).collect () : Vec (&(usize, usize, Part))
+  used = (moved.iter ().flat_map (\p -> (p.0..p.1).flat_map (\i -> names_used (&lines[i])))).collect () : BTreeSet String
+  own = ((moved.iter ().filter (\p -> p.2 == Part::Helper)).flat_map (\p -> (p.0..p.1).flat_map (\i -> helper_names (&lines[i])))).collect () : BTreeSet String
+  ((used.difference (&own)).cloned ()).collect ()
+
+-- What a helper's line defines: a column-0 item or the names an import brings.
+helper_names : &str -> Vec String
+helper_names line
+  | line.starts_with "import " = import_names line
+  | line.starts_with ' ' || line.starts_with '@' || line.starts_with "--" = Vec::new ()
+  | _                          = named_item line
+
+-- Names the spec and module! own: never imported from super.
+const RESERVED : [&str; 7] = ["W", "suite", "having", "when", "when_try", "then", "scenarios"]
+
+-- | A slug from a title: lowercase letters and digits, dashes between words, at most 60 chars.
+pub slug_of : &str -> String
+slug_of title =
+  lowered = (title.to_lowercase ().chars ().map slug_char).collect () : String
+  words = ((lowered.split '-').filter (\w -> !w.is_empty ())).collect () : Vec (&str)
+  joined = words.join "-"
+  cut = (joined.chars ().take 60).collect () : String
+  | cut.is_empty () = "test".to_string ()
+  | _               = (cut.trim_end_matches '-').to_string ()
+
+slug_char : char -> char
+slug_char c
+  | c.is_ascii_alphanumeric () = c
+  | _                          = '-'
+
+-- Slugs for the titles, unique: a repeat gets `-2`, `-3`, …
+slugs : &[String] -> Vec String
+slugs titles =
+  mut seen = Vec::new () : Vec String
+  mut it = titles.iter ()
+  loop
+    Some t = it.next () else break
+    base = slug_of t
+    n = (seen.iter ().filter (\s -> s.as_str () == base || s.starts_with (&"{base}-") && s[base.len () + 1..s.len ()].chars ().all (\c -> c.is_ascii_digit ()))).count ()
+    | n == 0 = seen.push base
+    | _      = seen.push "{base}-{n + 1}"
+  seen
+
+-- A title as a Voltaic string's text: braces doubled, so nothing interpolates.
+title_text : &str -> String
+title_text t = (t.replace "{{" "{{{{").replace "}}" "}}}}"
+
+-- The spec file: the header, the import from super, the helpers, the world, one function per
+-- test body, and the suite of raw scenarios.
+spec_of : &str -> &[String] -> &[bool] -> &[(usize, usize, Part)] -> String
+spec_of m lines inner parts =
+  defs = defined lines inner parts
+  wanted = (((moved_names lines parts).intersection (&defs)).filter (\n -> !(RESERVED.contains (&n.as_str ())))).cloned ().collect () : Vec String
+  imports =
+    | wanted.is_empty () = String::new ()
+    | _                  = "import super::{{{wanted.join ", "}}}\n\n"
+  helpers = ((parts.iter ().filter (\p -> p.2 == Part::Helper)).map (\p -> helper_text lines p.0 p.1)).collect () : Vec String
+  tests = (parts.iter ().filter_map test_of).collect () : Vec (usize, usize, String)
+  titles = (tests.iter ().map (\t -> t.2.clone ())).collect () : Vec String
+  names = slugs (&titles)
+  bodies = ((0..tests.len ()).map (\k -> body_fn lines (&tests[k]) (k + 1))).collect () : Vec String
+  rows = ((0..tests.len ()).map (\k -> "    raw \"{names[k]}\" \"{title_text (&titles[k])}\" (\\-> raw_{k + 1} ()),\n")).collect () : String
+  head = "-- The scenarios of src/{m}.vlt: its `test` blocks, moved here by `vbdd convert` as raw scenarios\n-- that run each body as it was. Restructure each into having / when / then; `vbdd lint` refuses\n-- a raw scenario.\n\n"
+  world = "-- | The world the scenarios thread through their steps: nothing yet.\n@derive Debug Clone Default\npub data W = W\n\n"
+  helper_part =
+    | helpers.is_empty () = String::new ()
+    | _                   = "{helpers.join "\n"}\n"
+  "{head}{imports}{helper_part}{world}{bodies.join "\n"}\n-- | The scenarios of src/{m}.vlt.\npub suite : Suite W\nsuite = feature \"{m}\" \"src/{m}.vlt\" ([\n  rule \"converted\" \"its tests, as they were\" ([\n{rows}  ]),\n])\n"
+
+test_of : &(usize, usize, Part) -> Option (usize, usize, String)
+test_of p
+  | &p.2 is Part::Test t = Some ((p.0, p.1, t.clone ()))
+  | _                    = None
+
+-- A helper's lines, its `@cfg test` lines left out.
+helper_text : &[String] -> usize -> usize -> String
+helper_text lines from to = ((lines[from..to].iter ().filter (\l -> l.trim_end () != "@cfg test")).map (\l -> "{l}\n")).collect ()
+
+-- A test as a function: its comments, `raw_<n> : ()`, the body as it was, and `()`.
+body_fn : &[String] -> &(usize, usize, String) -> usize -> String
+body_fn lines t n =
+  at = t.0 + ((lines[t.0..t.1].iter ().take_while (\l -> l.starts_with "--")).count ())
+  comments = (lines[t.0..at].iter ().map (\l -> "{l}\n")).collect () : String
+  body = (lines[at + 1..t.1].iter ().map (\l -> "{l}\n")).collect () : String
+  indent = ((lines[at + 1..t.1].iter ().find (\l -> !l.trim ().is_empty ())).map (\l -> (l.chars ().take_while (\c -> *c == ' ')).collect ())).unwrap_or ("  ".to_string ()) : String
+  "{comments}raw_{n} : ()\nraw_{n} =\n{body}{indent}()\n"
+
+-- The src that stays: the kept parts, with at most one blank line in a row, ending in one newline.
+kept_src : &[String] -> &[(usize, usize, Part)] -> String
+kept_src lines parts =
+  kept = ((parts.iter ().filter (\p -> p.2 == Part::Kept)).flat_map (\p -> kept_lines lines parts p)).collect () : Vec String
+  out = (((0..kept.len ()).filter (\i -> !(doubled_blank (&kept) (*i)))).map (\i -> kept[i].clone ())).collect () : Vec String
+  end = out.len () - usize::from (out.last ().is_some_and (\p : &String -> p.trim ().is_empty ()))
+  "{out[0..end].join "\n"}\n"
+
+-- Whether line `i` is blank and comes first or after another blank line: it is dropped.
+doubled_blank : &[String] -> usize -> bool
+doubled_blank lines i = lines[i].trim ().is_empty () && (i == 0 || lines[i - 1].trim ().is_empty ())
+
+-- A kept part's lines and the blank lines after it, up to the next part.
+kept_lines : &[String] -> &[(usize, usize, Part)] -> &(usize, usize, Part) -> Vec String
+kept_lines lines parts p =
+  gap = ((p.1..next_start parts p (lines.len ())).filter (\i -> lines[*i].trim ().is_empty ())).count ()
+  [lines[p.0..p.1].to_vec (), ((0..gap).map (\_ -> String::new ())).collect ()].concat ()
+
+-- Where the part after `p` starts (the blank lines between them belong to neither).
+next_start : &[(usize, usize, Part)] -> &(usize, usize, Part) -> usize -> usize
+next_start parts p total = ((parts.iter ().map (\q -> q.0)).find (\s -> *s >= p.1)).unwrap_or total
+
+-- | The modules a crate root wires with `module!`: `module!(pub m)`, `module! { /// doc\n pub m }`.
+pub wired_modules : &str -> Vec String
+wired_modules lib =
+  cs = lib.chars ().collect () : Vec char
+  at = ((lib.match_indices "module!").map (\p -> lib[0..p.0].chars ().count ())).collect () : Vec usize
+  (at.iter ().filter_map (\i -> wired_name (&cs) (*i + 7))).collect ()
+
+-- The module a `module!` names, its delimiter at or after `at`: the first word that is not
+-- `pub`, after doc comments and attributes. A macro definition's `$m` is not a module.
+wired_name : &[char] -> usize -> Option String
+wired_name cs at =
+  open = at + ((cs[at.min (cs.len ())..cs.len ()].iter ().take_while (\c -> c.is_whitespace ())).count ())
+  | open >= cs.len () || (cs[open] != '(' && cs[open] != '{') = None
+  | _ =
+    inside = (cs[open + 1..crate::scan::bracket_end cs open - 1].iter ()).collect () : String
+    code = ((inside.lines ().filter (\l -> !(l.trim_start ().starts_with "///") && !(l.trim_start ().starts_with "#["))).collect () : Vec (&str)).join " "
+    words = ((code.split (\c : char -> c.is_whitespace () || c == ',' || c == ';')).filter (\w -> !w.is_empty () && *w != "pub" && !(w.starts_with "pub("))).collect () : Vec (&str)
+    | inside.contains '$' = None
+    | _                   = ((words.first ()).map (\w -> ident w)).filter (\w -> !w.is_empty ())
+
+-- | src/lib.rs with `mod m { include!(…/m.rs); }` turned into `module!`, or as it was when
+-- | module! already wires m. `Err` when there is no such `mod` to turn.
+pub wire : &str -> &str -> Result String String
+wire m lib
+  | (wired_modules lib).contains (&m.to_string ()) = Ok (lib.to_string ())
+  | _ =
+    lines = (lib.lines ().map (\l -> l.to_string ())).collect () : Vec String
+    Some (at, span, vis) = (0..lines.len ()).find_map (\i -> mod_at (&lines) i m) else return Err "src/lib.rs: no `mod {m} {{ include!(…\"/{m}.rs\"); }}` to wire with module!"
+    up = (lines[0..at].iter ().rev ().take_while (\l -> l.trim_start ().starts_with "///" || l.trim_start ().starts_with "#[")).count ()
+    above = &lines[at - up..at]
+    docs = (above.iter ().filter (\l -> l.trim_start ().starts_with "///")).collect () : Vec (&String)
+    attrs = ((above.iter ().filter (\l -> l.trim_start ().starts_with "#[")).cloned ()).collect () : Vec String
+    indent = (lines[at].chars ().take_while (\c -> c.is_whitespace ())).collect () : String
+    path =
+      | lib.contains "macro_rules! module" = "module"
+      | _                                  = "id_vbdd::module"
+    head =
+      | vis.is_empty () = m.to_string ()
+      | _               = "{vis} {m}"
+    call =
+      | docs.is_empty () = ["{indent}{path}!({head});"].to_vec ()
+      | _                = [["{indent}{path}! {{"].to_vec (), (docs.iter ().map (\d -> "{indent}    {d.trim_start ()}")).collect (), ["{indent}    {head}", "{indent}}}"].to_vec ()].concat ()
+    out = [lines[0..at - up].to_vec (), attrs, call, lines[at + span..lines.len ()].to_vec ()].concat ()
+    Ok "{out.join "\n"}\n"
+
+-- `mod m` at line `i`, its include! inside: the number of lines it spans and its visibility.
+mod_at : &[String] -> usize -> &str -> Option (usize, usize, String)
+mod_at lines i m =
+  t = lines[i].trim ()
+  vis =
+    | t.starts_with "pub(crate) mod " = "pub(crate)"
+    | t.starts_with "pub mod "        = "pub"
+    | _                               = ""
+  rest = ((t.strip_prefix (&"{vis} mod ")).or (t.strip_prefix "mod ")).unwrap_or ""
+  include = "include!(concat!(env!(\"OUT_DIR\"), \"/{m}.rs\"));"
+  | rest == "{m} {{ {include} }}" = Some ((i, 1, vis.to_string ()))
+  | rest == "{m} {{" && i + 2 < lines.len () && lines[i + 1].trim () == include && lines[i + 2].trim () == "}}" = Some ((i, 3, vis.to_string ()))
+  | _ = None

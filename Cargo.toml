@@ -15,6 +15,7 @@ categories = ["development-tools::testing", "command-line-utilities"]
 include = [
   "src/**",
   "spec/**",
+  "fixtures/**",
   "build.rs",
   "Cargo.toml",
   "Cargo.lock",
@@ -27,11 +28,12 @@ build = "build.rs"
 
 [features]
 # `e2e`: the BDD tree for apps driven from outside (model, tree, change files, Drivers, runner,
-# `vbdd`), on id_effect. `unit`: the in-process unit layer (`unit`, `module!`), std only.
+# `vbdd`, and its tools `convert`, `lint`, `mutants`), on id_effect; it includes `unit`. `unit`: the
+# in-process unit layer (`unit`, `module!`), std only.
 # With no features the crate is only the `module!` macro: what an app's lib.rs needs in a
 # normal build, with no build script work and no dependencies.
 default = ["e2e", "unit"]
-e2e = ["dep:id_effect", "dep:id_effect_cli", "dep:serde_json", "dep:voltaic-driver", "dep:voltaic-diag"]
+e2e = ["unit", "dep:id_effect", "dep:id_effect_cli", "dep:serde_json", "dep:voltaic-driver", "dep:voltaic-diag"]
 unit = ["dep:voltaic-driver", "dep:voltaic-diag"]
 
 [dependencies]

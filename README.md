@@ -199,6 +199,46 @@ suite = feature "parse" "Numbers from text" ([
 
 The layer's own scenarios are `spec/unit/unit.vlt`, run through `module!` like an app's.
 
+## The tools: convert, lint, mutants
+
+```
+vbdd convert src/<m>.vlt…
+vbdd lint [--vlt-only] [--docs] [DIR]
+vbdd mutants --run CMD [--cov target/cov.json] [--include GLOB] [--sample 20] [--seed 0] [--min PCT]
+```
+
+- `convert` moves a module's `test` blocks into `spec/unit/<m>.vlt`, as they were: each becomes a
+  `raw` scenario (one `when`, "the test as it was") in a rule `converted`, its body a helper
+  `raw_N : ()`. The `@cfg test` items the tests use move with them, the src names they use come in
+  through `import super::{…}`, and the module's `mod m { include!(…) }` in `src/lib.rs` (or
+  `main.rs`) becomes `id_vbdd::module!`. Text level: indentation blocks, `"""` blocks skipped,
+  braces in strings kept. A module with no tests is left alone, so a rerun is a no-op. A test that
+  cannot be read (an unclosed title, no body, a `@cfg test` with nothing after it, a block never
+  closed) or a spec already there exits **2** and writes nothing.
+- `lint` walks DIR (default `.`, hidden directories, `target`, `result` and `node_modules`
+  skipped) and prints each finding as `path:line: rule: text`, exiting 1 if there is any:
+  `test-block` (a `test "…"` in `.vlt` or `.vlt.md`), `rust-test` (`#[test]`, `#[tokio::test]`;
+  not in `module!`'s own glue), `raw-scenario` (a converted test still to be rewritten as
+  having/when/then), `no-when` / `no-then` (a scenario or outline in `suite` that never acts or
+  never checks), `dead-spec` (a `spec/unit/<m>.vlt` no `module!(m)` wires). `--vlt-only` leaves
+  `.rs` files alone; `--docs` also asks for a `-- |` doc comment on every `pub` or `export` line of
+  product `.vlt` (not `spec/`, `changes/`, `tests/`), `undocumented`, and finds `<!-- fill -->`
+  left in Markdown, `doc-fill`.
+- `mutants` reads id_vcov's `--format json` report, makes every mutation of every covered `.vlt`
+  line (`==`/`!=`, `<`/`<=`, `>`/`>=` and back, `&&`/`||`, `true`/`false`, `+`/`-`; the first use in
+  code, not in strings or comments or `"""` blocks), draws `--sample` of them with SplitMix64 from
+  `--seed` (the same seed, the same mutants), runs `--run` (`sh -c`, so the caller's wrapper goes
+  in it) once on the untouched source, which must pass, then once per mutant: `KILLED` (it
+  failed), `SURVIVED` (it passed: no scenario saw the change; the mutated line is shown) or
+  `UNCOMPILABLE` (a build error). Each mutant is written and put back inside an id_effect
+  `acquire_use_release`, so the source is restored however the run ends, Ctrl-C included (exit
+  130); a file that cannot be put back stops the run as a defect. `--min PCT` fails the run when
+  fewer than PCT% of the mutants that built were killed.
+
+`devenv shell -- tools-e2e` runs all three on `fixtures/crate`, a crate as an app has it
+(`fixtures/e2e.sh`): the converted spec builds and passes, a mutant of a checked line is killed and
+one behind a vacuous `then` survives, and an interrupted run leaves the source as it was.
+
 ## Unit coverage
 
 `devenv shell -- coverage` runs the tests under cargo-llvm-cov with its default filename filter off,

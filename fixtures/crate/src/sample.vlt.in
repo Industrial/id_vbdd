@@ -1,0 +1,47 @@
+-- A module with plain `test` blocks, for `vbdd convert`: asserts, bindings, a test-only helper,
+-- a `rust """` block and braces in strings. (`.vlt.in`, so the lint does not read it; the
+-- fixture script copies it to src/sample.vlt.)
+
+-- | Twice the number.
+pub double : i64 -> i64
+double x = x * 2
+
+-- | A JSON object, braces and all.
+pub braces : &'static str
+braces = "{{\"a\":1}}"
+
+rust """
+/// Three times the number: a Rust item.
+pub fn tripled(x: i64) -> i64 {
+    x * 3
+}
+"""
+
+@cfg test
+import std::collections::BTreeMap
+
+-- Four times, from double: only the tests use it.
+@cfg test
+quadruple : i64 -> i64
+quadruple x = double (double x)
+
+-- The plainest test: one assert.
+test "double doubles"
+  assert! \-> double 2 == 4
+
+test "bindings carry values from line to line"
+  x = double 3
+  y = x + 1
+  assert! \-> y == 7
+
+test "a helper only the tests use"
+  m = BTreeMap::from ([(1, quadruple 1)])
+  assert! \-> m[&1] == 4
+
+test "a rust item from a triple-quoted block"
+  assert! \-> tripled 2 == 6
+
+test "braces in strings are not blocks"
+  want = "{{\"a\":1}}"
+  assert! \-> braces () == want
+  assert! \-> "{double 2}" == "4"

@@ -22,7 +22,13 @@ other's latest releases by [equilibrium](https://github.com/Industrial/equilibri
 | `src/live.vlt` | The edge: files, stdout, `run_main` and the exit code |
 | `src/demo.vlt` | A tiny app with an in-memory Driver and its suite (tests, the bare `vbdd`) |
 | `src/unit.vlt` | The unit layer (feature `unit`, std only): typed world, steps, outlines, checks, `check` |
-| `spec/unit/unit.vlt` | The unit layer's own scenarios, included by `module!` like an app's |
+| `src/scan.vlt` | Text scanning for the tools: code masks, `"""` blocks, indentation blocks, names |
+| `src/convert.vlt` | `vbdd convert`: test blocks to a raw spec, and the `module!` wiring |
+| `src/lint.vlt` | `vbdd lint`: the forbidden forms of test, missing docs, dead specs |
+| `src/ports.vlt` | The `Workspace` capability `mutants` runs on (read, write, run) |
+| `src/mutants.vlt` | `vbdd mutants`: operators, the seeded draw, mutate-and-restore, the report; the in-memory workspace |
+| `spec/unit/*.vlt` | Scenarios, included by `module!` like an app's: `unit`, `convert`, `lint`, `mutants` |
+| `fixtures/crate/`, `fixtures/e2e.sh` | A crate as an app has it, and the tools run on it (`devenv shell -- tools-e2e`) |
 | `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, the `module!` macro, and the entry point |
 | `build.rs` | Compiles `src/*.vlt` (by feature) and `spec/unit/*.vlt` into `OUT_DIR` with `voltaic-driver` |
 | `coverage.toml` | `min = N`, the coverage gate's minimum; nothing else is allowed in it |

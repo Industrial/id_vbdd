@@ -1,0 +1,20 @@
+# A crate as an app would have it, for fixtures/e2e.sh: `vbdd convert` moves sample's tests into a
+# spec, `vbdd mutants` runs on calc. `@ID_VBDD@` is the id_vbdd checkout; the script fills it in.
+[package]
+name = "vbdd_fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+build = "build.rs"
+
+[workspace]
+
+[dependencies]
+id_vbdd = { path = "@ID_VBDD@", default-features = false }
+
+[dev-dependencies]
+id_vbdd = { path = "@ID_VBDD@", default-features = false, features = ["unit"] }
+
+[build-dependencies]
+voltaic-driver = "=3.1.0"
+voltaic-diag = "=3.1.0"

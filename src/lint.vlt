@@ -1,0 +1,253 @@
+-- `vbdd lint`: the forms of test the BDD rules forbid, found by reading the tree's text. Every
+-- test is an id_vbdd scenario, so the lint fails on
+--
+--   test-block    a `test "…"` block in a `.vlt` or `.vlt.md`
+--   rust-test     `#[test]` (or `#[tokio::test]`, …) in hand-written Rust, other than inside
+--                 id_vbdd's own `module!` macro (`--vlt-only` skips `.rs` files)
+--   raw-scenario  a `raw` scenario left by `vbdd convert`, not yet having / when / then
+--   no-when       a scenario of a spec's `suite` without a `when` (or `when_try`) step
+--   no-then       a scenario of a spec's `suite` without a `then` step
+--   dead-spec     a `spec/unit/<m>.vlt` that no `module!` in src/lib.rs or src/main.rs wires
+--
+-- and with `--docs` also on
+--
+--   undocumented  a `pub` or `export` item (or field) in src without a `-- |` doc comment
+--   doc-fill      a `<!-- fill -->` marker left in a Markdown file
+--
+-- Each finding is one line, `path:line: rule: text`. Reading the tree is live.vlt's.
+
+import crate::scan::{args_end, code_mask, ident_char, triple_inner}
+import crate::convert::wired_modules
+
+-- | One thing the lint found: where, which rule, and the line's text (or what is missing).
+@derive Debug Clone PartialEq Eq PartialOrd Ord
+pub data Finding
+  -- | The file, relative to the tree linted.
+  pub path String
+  -- | The line, from 1.
+  pub line usize
+  -- | The rule's name.
+  pub rule String
+  -- | The offending line, trimmed, or what is missing.
+  pub text String
+
+-- | The rules beyond the ones that always apply.
+@derive Debug Clone Copy PartialEq Eq Default
+pub data LintOptions
+  -- | Leave hand-written Rust (`.rs`) alone: for repos whose Rust tests are out of scope.
+  pub vlt_only bool
+  -- | Also require doc comments on public items, and no `<!-- fill -->` left in Markdown.
+  pub docs bool
+
+-- | Whether the lint reads a file: `.vlt`, `.vlt.md`, `.rs` and `.md`.
+pub wanted : &str -> bool
+wanted path = path.ends_with ".vlt" || path.ends_with ".rs" || path.ends_with ".md"
+
+-- | Whether the lint walks into a directory: not hidden, not build output.
+pub walked : &str -> bool
+walked name = !(name.starts_with '.') && name != "target" && name != "result" && name != "node_modules"
+
+-- | Every finding in these files (path relative to the tree, text), in path and line order.
+pub lint : &[(String, String)] -> LintOptions -> Vec Finding
+lint files o =
+  mut found = (files.iter ().flat_map (\f -> file_findings files (&f.0) (&f.1) o)).collect () : Vec Finding
+  found.sort ()
+  found
+
+-- | A finding as its line reads: `path:line: rule: text`.
+pub finding_line : &Finding -> String
+finding_line f = "{f.path}:{f.line}: {f.rule}: {f.text}"
+
+-- | The lint's report: one line per finding and a summary. `files` is how many were read.
+pub report : &[Finding] -> usize -> String
+report found files =
+  listed = (found.iter ().map (\f -> "{finding_line f}\n")).collect () : String
+  | found.is_empty () = "lint: clean, {files} file(s)\n"
+  | _                 = "{listed}lint: {found.len ()} finding(s) in {files} file(s)\n"
+
+is_vlt : &str -> bool
+is_vlt path = path.ends_with ".vlt" || path.ends_with ".vlt.md"
+
+-- Whether a path is under a directory of this name.
+under : &str -> &str -> bool
+under path dir = path.starts_with (&"{dir}/") || path.contains (&"/{dir}/")
+
+is_spec : &str -> bool
+is_spec path = under path "spec" || under path "changes"
+
+-- Product code: not a spec, a change file or a test tree.
+is_product : &str -> bool
+is_product path = !(is_spec path) && !(under path "tests")
+
+file_findings : &[(String, String)] -> &str -> &str -> LintOptions -> Vec Finding
+file_findings files path text o
+  | is_vlt path && is_spec path = [vlt_findings path text o, spec_findings files path text].concat ()
+  | is_vlt path                 = vlt_findings path text o
+  | path.ends_with ".rs"        =
+    | o.vlt_only = Vec::new ()
+    | _          = rust_findings path text
+  | o.docs                      = fill_findings path text
+  | _                           = Vec::new ()
+
+finding : &str -> usize -> &str -> &str -> Finding
+finding path line rule text = Finding {
+  path = path.to_string (),
+  line,
+  rule = rule.to_string (),
+  text = text.trim ().to_string (),
+}
+
+lines_of : &str -> Vec String
+lines_of text = (text.lines ().map (\l -> l.to_string ())).collect ()
+
+-- | Whether a line is a Rust test attribute: `#[test]`, `#[tokio::test]`, `#[x::test(…)]`.
+pub rust_test : &str -> bool
+rust_test line =
+  t = line.trim ()
+  t.starts_with "#[test]" || (t.starts_with "#[" && (t.contains "::test]" || t.contains "::test("))
+
+-- The rules for any .vlt: test blocks, Rust test attributes, and (with --docs) doc comments.
+vlt_findings : &str -> &str -> LintOptions -> Vec Finding
+vlt_findings path text o =
+  lines = lines_of text
+  inner = (triple_inner (&lines)).0
+  ((0..lines.len ()).filter_map (\i -> vlt_finding path (&lines) (&inner) o i)).collect ()
+
+-- Line `i`'s finding, if it has one.
+vlt_finding : &str -> &[String] -> &[bool] -> LintOptions -> usize -> Option Finding
+vlt_finding path lines inner o i =
+  line = &lines[i]
+  | !inner[i] && line.starts_with "test \"" = Some (finding path (i + 1) "test-block" line)
+  | rust_test line && !(line.trim_start ().starts_with "--") = Some (finding path (i + 1) "rust-test" line)
+  | o.docs && is_product path && !inner[i] && public line && !(documented lines i) = Some (finding path (i + 1) "undocumented" line)
+  | _ = None
+
+-- Whether a line declares a public item or field.
+public : &str -> bool
+public line =
+  t = line.trim_start ()
+  t.starts_with "pub " || t.starts_with "export "
+
+-- Whether the line before item `i` (attributes `@…` skipped) is a `-- |` doc comment.
+documented : &[String] -> usize -> bool
+documented lines i =
+  before = (lines[0..i].iter ().rev ().find (\l -> !(l.trim_start ().starts_with '@'))).map (\l -> l.trim_start ().to_string ())
+  before.is_some_and (\l -> l.starts_with "-- |")
+
+-- Hand-written Rust: test attributes, except inside `macro_rules! module` (the `module!` glue).
+rust_findings : &str -> &str -> Vec Finding
+rust_findings path text =
+  lines = lines_of text
+  glue = glue_lines (&lines)
+  (((0..lines.len ()).filter (\i -> rust_test (&lines[*i]) && !glue[*i])).map (\i -> finding path (i + 1) "rust-test" (&lines[i]))).collect ()
+
+-- For each line, whether it is inside `macro_rules! module { … }`.
+glue_lines : &[String] -> Vec bool
+glue_lines lines =
+  mut inside = Vec::new () : Vec bool
+  mut depth = 0 : i64
+  mut it = lines.iter ()
+  loop
+    Some line = it.next () else break
+    | depth == 0 && line.contains "macro_rules! module" =
+      depth := brace_balance line
+      inside.push true
+    | depth > 0 =
+      depth += brace_balance line
+      inside.push true
+    | _ = inside.push false
+  inside
+
+brace_balance : &str -> i64
+brace_balance line = (line.chars ().map brace_value).sum ()
+
+brace_value : char -> i64
+brace_value c
+  | c == '{' = 1
+  | c == '}' = -1
+  | _        = 0
+
+-- Markdown: `<!-- fill -->` markers a template left.
+fill_findings : &str -> &str -> Vec Finding
+fill_findings path text =
+  lines = lines_of text
+  (((0..lines.len ()).filter (\i -> lines[*i].contains "<!-- fill -->")).map (\i -> finding path (i + 1) "doc-fill" (&lines[i]))).collect ()
+
+-- A spec: raw scenarios, steps of the suite's scenarios, and whether module! wires it.
+spec_findings : &[(String, String)] -> &str -> &str -> Vec Finding
+spec_findings files path text =
+  lines = lines_of text
+  inner = (triple_inner (&lines)).0
+  raws = (((0..lines.len ()).filter (\i -> !inner[*i] && has_call (&lines[*i]) "raw")).map (\i -> finding path (i + 1) "raw-scenario" (&lines[i]))).collect () : Vec Finding
+  [raws, step_findings path (&lines), dead_spec files path].concat ()
+
+-- | Whether a line's code calls `name` with a string first: `name "…"`, as a word.
+pub has_call : &str -> &str -> bool
+has_call line name = !((call_columns line name).is_empty ())
+
+-- The columns (char indexes) where `name "` starts as a word in code.
+call_columns : &str -> &str -> Vec usize
+call_columns line name =
+  cs = line.chars ().collect () : Vec char
+  mask = code_mask line false
+  want = "{name} \"".chars ().collect () : Vec char
+  n = want.len ()
+  ((0..(cs.len () + 1).saturating_sub n).filter (\i -> cs[*i..*i + n] == want[0..n] && (0..n - 1).all (\k -> mask[*i + k]) && (*i == 0 || !(ident_char cs[*i - 1])))).collect ()
+
+-- The suite's scenarios and outlines, each needing a when and a then. The suite is the block
+-- that starts `suite =` and runs to the next top-level line that is not a closing bracket.
+step_findings : &str -> &[String] -> Vec Finding
+step_findings path lines =
+  Some start = lines.iter ().position (\l -> l.starts_with "suite =" || l.starts_with "suite=") else return Vec::new ()
+  end = start + 1 + ((lines[start + 1..lines.len ()].iter ().take_while (\l -> !(top_level l))).count ())
+  [calls path lines start end "scenario" 3, calls path lines start end "outline" 4, calls path lines start end "outline_named" 4].concat ()
+
+top_level : &str -> bool
+top_level line = (line.chars ().next ()).is_some_and (\c -> !c.is_whitespace () && c != ')' && c != ']' && c != '}')
+
+-- Each call of `name` with `n` arguments in lines start..end: a finding for a missing when or then.
+calls : &str -> &[String] -> usize -> usize -> &str -> usize -> Vec Finding
+calls path lines start end name n =
+  block = lines[start..end].join "\n"
+  cs = block.chars ().collect () : Vec char
+  starts = line_starts (&lines[start..end])
+  at = (((0..end - start).flat_map (\k -> (call_columns (&lines[start + k]) name).into_iter ().map (move \col -> (k, col)))).collect ()) : Vec (usize, usize)
+  (at.iter ().flat_map (\p -> missing path (start + p.0 + 1) (&lines[start + p.0]) ((cs[starts[p.0] + p.1..args_end (&cs) (starts[p.0] + p.1 + name.chars ().count ()) n].iter ()).collect ()))).collect ()
+
+-- The char index where each line starts in the lines joined by newlines.
+line_starts : &[String] -> Vec usize
+line_starts lines = (lines.iter ().scan 0 (\acc l -> next_start acc l)).collect ()
+
+next_start : &mut usize -> &str -> Option usize
+next_start acc l =
+  here = *acc
+  *acc := here + l.chars ().count () + 1
+  Some here
+
+-- A scenario's text: findings for no when and no then.
+missing : &str -> usize -> &str -> String -> Vec Finding
+missing path line text call =
+  call_lines = lines_of (&call)
+  acts = call_lines.iter ().any (\l -> has_call l "when" || has_call l "when_try")
+  checks = call_lines.iter ().any (\l -> has_call l "then")
+  no_when = (!acts).then (\-> finding path line "no-when" text)
+  no_then = (!checks).then (\-> finding path line "no-then" text)
+  (no_when.into_iter ().chain no_then).collect ()
+
+-- A spec/unit/<m>.vlt whose module no `module!` wires in its crate's src/lib.rs or src/main.rs.
+dead_spec : &[(String, String)] -> &str -> Vec Finding
+dead_spec files path =
+  Some (root, m) = spec_module path else return Vec::new ()
+  roots = ["{root}src/lib.rs", "{root}src/main.rs"]
+  wired = files.iter ().any (\f -> roots.contains (&f.0) && (wired_modules (&f.1)).contains (&m))
+  | wired = Vec::new ()
+  | _     = [finding path 1 "dead-spec" (&"no module!({m}) in {root}src/lib.rs or {root}src/main.rs wires this spec")].to_vec ()
+
+-- `spec/unit/<m>.vlt` under a crate root: the root (`""` or `dir/`) and `m`.
+spec_module : &str -> Option (String, String)
+spec_module path =
+  at = (path.rfind "spec/unit/")?
+  rest = &path[at + 10..path.len ()]
+  m = (rest.strip_suffix ".vlt")?
+  | m.contains '/' || (at > 0 && !(path[0..at].ends_with '/')) = None
+  | _ = Some ((path[0..at].to_string ()), m.to_string ())

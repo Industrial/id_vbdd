@@ -1,0 +1,22 @@
+-- The capabilities the tools' effects go through, so their logic runs on an in-memory
+-- implementation in the scenarios and on the disk in live.vlt.
+
+import std::collections::BTreeMap
+import std::sync::Arc
+
+import id_effect::Effect
+
+-- | Files in memory: path to text.
+pub type Files = BTreeMap String String
+
+-- | What `vbdd mutants` does to the world: read and write a file, run the command.
+pub class Workspace
+  read : &Self -> String -> Effect String String
+  write : &Self -> String -> String -> Effect () String
+  run : &Self -> String -> Effect (i32, String) String
+
+-- | A workspace, as the capability `mutants` needs.
+@derive Clone
+pub newtype Space = Space
+  -- | The implementation: live.vlt's on disk, or mutants.vlt's `MemorySpace`.
+  pub inner (Arc (dyn Workspace + Send + Sync))
