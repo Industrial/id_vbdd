@@ -1,0 +1,32 @@
+-- calc's scenarios: `even` is checked; `positive`'s then checks nothing, so a mutant there lives.
+
+import super::{even, positive}
+
+-- | What a calc scenario looks at.
+@derive Debug Clone Default
+pub data W
+  -- | Whether the number was even.
+  pub even bool
+  -- | Whether the number was above zero.
+  pub positive bool
+
+-- | calc's scenarios.
+pub suite : Suite W
+suite = feature "calc" "Small sums" ([
+  rule "even" "even numbers are even" ([
+    scenario "four" "four is even" ([
+      when "four is looked at" (\w -> W { even = even 4, ...w }),
+      then "it is even" (\w -> is_true w.even)
+    ]),
+    scenario "three" "three is not" ([
+      when "three is looked at" (\w -> W { even = even 3, ...w }),
+      then "it is not even" (\w -> is_false w.even)
+    ]),
+  ]),
+  rule "positive" "numbers above zero" ([
+    scenario "vacuous" "five is looked at, and nothing checked" ([
+      when "five is looked at" (\w -> W { positive = positive 5, ...w }),
+      then "anything goes" (\_ -> Ok ())
+    ]),
+  ]),
+])
