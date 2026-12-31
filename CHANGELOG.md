@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+### Features
+
+- feat: vbdd convert, lint and mutants (#13) (fe5b84b)
+
 ## 0.3.1
 
 ### Fixes and other changes
