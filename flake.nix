@@ -14,6 +14,14 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
+  # The `voltaic` binary (fmt), at the version of Cargo.toml's voltaic-driver pin, for
+  # devenv.nix's `lint` and the pre-commit hook. Moved by hand with that pin, never alone;
+  # the outputs below never use it.
+  inputs.voltaic = {
+    url = "github:Industrial/voltaic/v3.1.0";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+
   outputs = {
     self,
     nixpkgs,

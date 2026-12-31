@@ -3,7 +3,7 @@
 #   devenv shell              a shell with the toolchain; installs the git hooks, runs none
 #   devenv shell -- CMD       one command with the toolchain, no interactive shell
 #   devenv shell -- coverage  line coverage of the .vlt source, gated by coverage.toml
-#   devenv shell -- lint      vbdd lint --docs on this repository (also the end of `check`)
+#   devenv shell -- lint      voltaic fmt --check on src, vbdd lint --docs (also the end of `check`)
 #   devenv shell -- tools-e2e convert, lint and mutants on fixtures/crate
 #   devenv test               the gate CI runs: `check`, then `check-nix`
 #
@@ -19,6 +19,11 @@
   vcovLock = (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.id_vcov.locked;
   vcov = builtins.getFlake "github:${vcovLock.owner}/${vcovLock.repo}/${vcovLock.rev}?narHash=${vcovLock.narHash}";
   inherit (vcov.overlays.default pkgs pkgs) id_vcov;
+  # The voltaic binary (fmt) at flake.nix's `voltaic` input: 3.1.0, Cargo.toml's
+  # voltaic-driver pin.
+  voltaicLock = (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.voltaic.locked;
+  voltaicFlake = builtins.getFlake "github:${voltaicLock.owner}/${voltaicLock.repo}/${voltaicLock.rev}?narHash=${voltaicLock.narHash}";
+  inherit (voltaicFlake.packages.${pkgs.stdenv.hostPlatform.system}) voltaic;
   # A hook that runs cargo: the hook environment has no toolchain of its own, so it gets the
   # same nixpkgs cargo, rustc and C compiler as the shell.
   cargoHook = name: command:
@@ -37,6 +42,7 @@ in {
     # llvm-cov/llvm-profdata must come from its own LLVM.
     pkgs.cargo-llvm-cov
     id_vcov
+    voltaic
   ];
 
   env.LLVM_COV = "${pkgs.rustc.llvm}/bin/llvm-cov";
@@ -63,6 +69,8 @@ in {
     # scenario acts and checks, every spec wired, every public item documented.
     lint.exec = ''
       set -euo pipefail
+      # src formatted; specs are not (voltaic fmt 3.1.0 puts a whole suite on one line).
+      git ls-files -z 'src/*.vlt' | xargs -0 -r voltaic fmt --check
       cargo run --locked --quiet --bin vbdd -- lint --docs .
     '';
     # Voltaic's generated Rust lives in OUT_DIR, under target/, which
@@ -104,6 +112,13 @@ in {
         exec ${pkgs.gitleaks}/bin/gitleaks git --pre-commit --staged --redact --no-banner
       ''}";
       pass_filenames = false;
+    };
+    # The staged .vlt of src, as `voltaic fmt` leaves them (specs are exempt, see `lint`).
+    vlt-fmt = {
+      enable = true;
+      name = "voltaic fmt";
+      entry = "${voltaic}/bin/voltaic fmt --check";
+      files = "^src/.*\\.vlt$";
     };
     # The BDD rules on every commit that touches code: the lint, then the scenarios (lib tests).
     # Cargo runs inside `$VBDD_HOOK_WRAP` (default: a user scope capped at 8 GB), so a hook's

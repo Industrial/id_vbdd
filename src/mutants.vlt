@@ -78,7 +78,7 @@ const OPS : [(&str, &str); 12] = [("==", "!="), ("!=", "=="), (" <= ", " < "), (
 -- | The mutations of one line: (operator, mutated line), each operator on its first use in code.
 pub mutations_of : &str -> Vec (String, String)
 mutations_of line =
-  cs = line.chars ().collect () : Vec char
+  cs   = line.chars ().collect () : Vec char
   mask = code_mask line false
   (OPS.iter ().filter_map (\op -> mutated (&cs) (&mask) op.0 op.1)).collect ()
 
@@ -86,9 +86,9 @@ mutations_of line =
 mutated : &[char] -> &[bool] -> &str -> &str -> Option (String, String)
 mutated cs mask from to =
   want = from.chars ().collect () : Vec char
-  n = want.len ()
+  n    = want.len ()
   word = want.iter ().all (\c -> c.is_alphabetic ())
-  at = (0..(cs.len () + 1).saturating_sub n).find (\i -> cs[*i..*i + n] == want[0..n] && (0..n).all (\k -> mask[*i + k]) && (!word || whole cs (*i) n))
+  at   = (0..(cs.len () + 1).saturating_sub n).find (\i -> cs[*i..*i + n] == want[0..n] && (0..n).all (\k -> mask[*i + k]) && (!word || whole cs (*i) n))
   at.map (\i -> ("{from.trim ()} -> {to.trim ()}", "{(cs[0..i].iter ()).collect () : String}{to}{(cs[i + n..cs.len ()].iter ()).collect () : String}"))
 
 -- Whether chars i..i+n stand alone: no identifier character on either side.
@@ -113,16 +113,16 @@ covered_of json = rust
 -- | Lines inside a `"""` block are left alone. In path, line and operator order.
 pub candidates : &[(String, String)] -> &[(String, Vec usize)] -> &str -> Vec Mutant
 candidates files covered include =
-  mut all = ((covered.iter ().filter (\c -> include.is_empty () || crate::unit::glob include (&c.0))).flat_map (\c -> file_mutants files (&c.0) (&c.1))).collect () : Vec Mutant
+  mut all = ((covered.iter ().filter (\c -> include.is_empty () || crate::unit::glob include (&c.0))).flat_map (\c -> file_mutants files (&c.0) $ &c.1)).collect () : Vec Mutant
   all.sort ()
   all
 
 file_mutants : &[(String, String)] -> &str -> &[usize] -> Vec Mutant
 file_mutants files path lines =
   Some text = (files.iter ().find (\f -> f.0 == path)).map (\f -> f.1.clone ()) else return Vec::new ()
-  all = (text.lines ().map (\l -> l.to_string ())).collect () : Vec String
-  inner = (triple_inner (&all)).0
-  ((lines.iter ().filter (\n -> **n >= 1 && **n <= all.len () && !inner[**n - 1])).flat_map (\n -> line_mutants path (*n) (&all[*n - 1]))).collect ()
+  all   = (text.lines ().map (\l -> l.to_string ())).collect () : Vec String
+  inner = (triple_inner $ &all).0
+  ((lines.iter ().filter (\n -> **n >= 1 && **n <= all.len () && !inner[**n - 1])).flat_map (\n -> line_mutants path (*n) $ &all[*n - 1])).collect ()
 
 line_mutants : &str -> usize -> &str -> Vec Mutant
 line_mutants path n line = ((mutations_of line).into_iter ().map (\m -> Mutant {
@@ -136,7 +136,7 @@ line_mutants path n line = ((mutations_of line).into_iter ().map (\m -> Mutant {
 -- | The next number of a SplitMix64 generator, and its next state.
 pub splitmix : u64 -> (u64, u64)
 splitmix state =
-  s = state.wrapping_add 0x9E3779B97F4A7C15
+  s  = state.wrapping_add 0x9E3779B97F4A7C15
   z1 = (s ^ (s >> 30)).wrapping_mul 0xBF58476D1CE4E5B9
   z2 = (z1 ^ (z1 >> 27)).wrapping_mul 0x94D049BB133111EB
   (z2 ^ (z2 >> 31), s)
@@ -144,16 +144,16 @@ splitmix state =
 -- | `n` of the candidates, drawn by the seed (the same seed, the same draw), in path and line order.
 pub sample : Vec Mutant -> usize -> u64 -> Vec Mutant
 sample candidates n seed =
-  mut pool = candidates
+  mut pool  = candidates
   mut state = seed
-  take = n.min (pool.len ())
+  take      = n.min (pool.len ())
   mut it = (0..take).into_iter ()
   loop
     Some i = it.next () else break
     (r, next) = splitmix state
     state := next
-    left = (u64::try_from (pool.len () - i)).unwrap_or 1
-    j = i + (usize::try_from (r % left)).unwrap_or 0
+    left = (u64::try_from $ pool.len () - i).unwrap_or 1
+    j    = i + (usize::try_from $ r % left).unwrap_or 0
     pool.swap i j
   mut picked = pool[0..take].to_vec ()
   picked.sort ()
@@ -164,7 +164,7 @@ pub applied : &str -> &Mutant -> Result String String
 applied text m =
   lines = (text.lines ().map (\l -> l.to_string ())).collect () : Vec String
   | m.line == 0 || m.line > lines.len () || lines[m.line - 1] != m.before = Err "{m.path}:{m.line} is not the line it was; was the file changed?"
-  | _ =
+  | _                                                                     =
     mut out = lines
     out[m.line - 1] := m.after.clone ()
     ending =
@@ -175,29 +175,29 @@ applied text m =
 -- | A finished command's verdict: exit 0 survived; a build error uncompilable; else killed.
 pub verdict_of : i32 -> &str -> Verdict
 verdict_of code output
-  | code == 0 = Verdict::Survived
+  | code == 0                                                                                        = Verdict::Survived
   | output.contains "could not compile" || output.contains "error[E" || output.contains "error: VLT" = Verdict::Uncompilable
-  | _ = Verdict::Killed
+  | _                                                                                                = Verdict::Killed
 
 -- | One mutant: written, the command run, and the original written back however the run ends.
 pub mutate_one : Space -> String -> Mutant -> Effect (Mutant, Verdict) String
 mutate_one space cmd m =
-  ws = Space::clone (&space)
-  back = Space::clone (&space)
-  path = m.path.clone ()
-  kept = m.clone ()
+  ws      = Space::clone $ &space
+  back    = Space::clone $ &space
+  path    = m.path.clone ()
+  kept    = m.clone ()
   acquire = (space.inner.read (path.clone ())).flat_map (move \original -> mutant_written ws m original)
   acquire_use_release acquire (move \_ -> judged_run back cmd kept) (move \original _ -> restored space path original)
 
 -- The command run on the mutated source, and its verdict.
 judged_run : Space -> String -> Mutant -> Effect (Mutant, Verdict) String
-judged_run space cmd m = (space.inner.run cmd).map (move \out -> (m, verdict_of out.0 (&out.1)))
+judged_run space cmd m = (space.inner.run cmd).map (move \out -> (m, verdict_of out.0 $ &out.1))
 
 -- The mutant written over the original; the original, for the release to write back.
 mutant_written : Space -> Mutant -> String -> Effect String String
 mutant_written space m original =
-  mutated = applied (&original) (&m)
-  path = m.path.clone ()
+  mutated = applied (&original) $ &m
+  path    = m.path.clone ()
   mutated.map_or_else fail (move \text -> (space.inner.write path text).map (move \_ -> original))
 
 -- The original written back. A file that cannot be put back is a defect: the run stops.
@@ -218,22 +218,22 @@ pub data Run
 -- | the untouched source, then each mutant in turn.
 pub mutants : Space -> MutantsOptions -> Effect Run String
 mutants space o =
-  ws = Space::clone (&space)
+  ws = Space::clone $ &space
   (space.inner.read (o.cov.clone ())).flat_map (move \json -> planned ws o json)
 
 planned : Space -> MutantsOptions -> String -> Effect Run String
-planned space o json = (covered_of (&json)).map_or_else fail (move \covered -> read_all space o covered)
+planned space o json = (covered_of $ &json).map_or_else fail (move \covered -> read_all space o covered)
 
 -- Each covered file read, then the draw over them.
 read_all : Space -> MutantsOptions -> Vec (String, Vec usize) -> Effect Run String
 read_all space o covered =
-  reads = (covered.iter ().map (\c -> read_pair (Space::clone (&space)) (c.0.clone ()))).collect () : Vec (Effect (String, String) String)
-  ws = Space::clone (&space)
+  reads = (covered.iter ().map (\c -> read_pair (Space::clone $ &space) $ c.0.clone ())).collect () : Vec (Effect (String, String) String)
+  ws    = Space::clone $ &space
   (fork_all reads Concurrency::Sequential).flat_map (move \files -> drawn_on ws o files covered)
 
 drawn_on : Space -> MutantsOptions -> Vec (String, String) -> Vec (String, Vec usize) -> Effect Run String
 drawn_on space o files covered =
-  all = candidates (&files) (&covered) (&o.include)
+  all = candidates (&files) (&covered) $ &o.include
   drawn space o all
 
 read_pair : Space -> String -> Effect (String, String) String
@@ -242,19 +242,23 @@ read_pair space path = (space.inner.read (path.clone ())).map (move \text -> (pa
 -- The draw, the untouched run, and the mutants.
 drawn : Space -> MutantsOptions -> Vec Mutant -> Effect Run String
 drawn space o all =
-  total = all.len ()
+  total  = all.len ()
   picked = sample all o.sample o.seed
-  ws = Space::clone (&space)
-  cmd = o.run.clone ()
-  seed = o.seed
+  ws     = Space::clone $ &space
+  cmd    = o.run.clone ()
+  seed   = o.seed
   (space.inner.run (o.run.clone ())).flat_map (move \out -> tried_all ws cmd picked out total seed)
 
 tried_all : Space -> String -> Vec Mutant -> (i32, String) -> usize -> u64 -> Effect Run String
 tried_all space cmd picked untouched total seed
   | untouched.0 != 0 = fail "the command fails before any mutation (exit {untouched.0}); make it pass first:\n{untouched.1}"
-  | _ =
-    each = (picked.into_iter ().map (\m -> mutate_one (Space::clone (&space)) (cmd.clone ()) m)).collect () : Vec (Effect (Mutant, Verdict) String)
-    (fork_all each Concurrency::Sequential).map (move \tried -> Run { tried, candidates = total, seed })
+  | _                =
+    each = (picked.into_iter ().map (\m -> mutate_one (Space::clone $ &space) (cmd.clone ()) m)).collect () : Vec (Effect (Mutant, Verdict) String)
+    (fork_all each Concurrency::Sequential).map (move \tried -> Run {
+      tried,
+      candidates = total,
+      seed,
+    })
 
 -- | How many were killed, survived and did not build.
 pub counts : &Run -> (usize, usize, usize)
@@ -272,15 +276,15 @@ killed_tenths r =
 -- | Whether the run meets the minimum (percent; 0 always passes).
 pub passed : &Run -> u32 -> bool
 passed r min
-  | min == 0                     = true
-  | killed_tenths r is Some t    = t >= 10 * (usize::try_from min).unwrap_or 0
-  | _                            = false
+  | min == 0                  = true
+  | killed_tenths r is Some t = t >= 10 * (usize::try_from min).unwrap_or 0
+  | _                         = false
 
 -- | The report: one line per mutant (a survivor shows its mutated line), and the tally.
 pub report : &Run -> String
 report r =
   (k, s, u) = counts r
-  rows = (r.tried.iter ().map (\t -> row (&t.0) t.1)).collect () : String
+  rows      = (r.tried.iter ().map (\t -> row (&t.0) t.1)).collect () : String
   share =
     | killed_tenths r is Some t = "{t / 10}.{t % 10}% of {k + s} compiled killed"
     | _                         = "no mutant compiled".to_string ()
@@ -313,51 +317,50 @@ pub data MemorySpace
 instance Workspace MemorySpace
   read : &Self -> String -> Effect String String
   read it path =
-    files = Arc::clone (&it.files)
-    suspend (move \-> found ((((files.lock ()).unwrap_or_else PoisonError::into_inner).get (&path)).cloned ()) path)
+    files = Arc::clone $ &it.files
+    suspend $ move \-> found (((files.lock ().unwrap_or_else PoisonError::into_inner).get (&path)).cloned ()) path
 
   write : &Self -> String -> String -> Effect () String
   write it path text =
-    files = Arc::clone (&it.files)
-    log = Arc::clone (&it.log)
+    files = Arc::clone $ &it.files
+    log   = Arc::clone $ &it.log
     limit = it.limit
-    suspend (move \-> stored files log limit path text)
+    suspend $ move \-> stored files log limit path text
 
   run : &Self -> String -> Effect (i32, String) String
   run it cmd =
-    files = Arc::clone (&it.files)
-    log = Arc::clone (&it.log)
-    judge = Arc::clone (&it.judge)
+    files   = Arc::clone $ &it.files
+    log     = Arc::clone $ &it.log
+    judge   = Arc::clone $ &it.judge
     started = it.started.clone ()
     | it.hang = (((started.succeed UNIT).flat_map (move \_ -> (Deferred::new () : Deferred () Never).wait ())).map (\_ -> (0, String::new ()))).widen ()
-    | _       = suspend (move \-> judged files log judge cmd)
+    | _       = suspend $ move \-> judged files log judge cmd
 
 found : Option String -> String -> Effect String String
-found text path
-  | text is Some t = succeed t
-  | _              = fail "no such file: {path}"
+found (Some t) _ = succeed t
+found _ path     = fail "no such file: {path}"
 
 stored : Arc (Mutex Files) -> Arc (Mutex (Vec String)) -> Option usize -> String -> String -> Effect () String
 stored files log limit path text =
-  mut entries = (log.lock ()).unwrap_or_else PoisonError::into_inner
-  writes = (entries.iter ().filter (\e -> !(e.starts_with "run "))).count ()
+  mut entries = log.lock ().unwrap_or_else PoisonError::into_inner
+  writes      = (entries.iter ().filter (\e -> !(e.starts_with "run "))).count ()
   | limit.is_some_and (\n -> writes >= n) = fail "disk full: {path}"
   | _                                     =
     entries.push (path.clone ())
-    ((files.lock ()).unwrap_or_else PoisonError::into_inner).insert path text
+    (files.lock ().unwrap_or_else PoisonError::into_inner).insert path text
     succeed UNIT
 
 judged : Arc (Mutex Files) -> Arc (Mutex (Vec String)) -> Judge -> String -> Effect (i32, String) String
 judged files log judge cmd =
-  ((log.lock ()).unwrap_or_else PoisonError::into_inner).push "run {cmd}"
-  now = ((files.lock ()).unwrap_or_else PoisonError::into_inner).clone ()
-  succeed (judge (&now))
+  (log.lock ().unwrap_or_else PoisonError::into_inner).push "run {cmd}"
+  now = (files.lock ().unwrap_or_else PoisonError::into_inner).clone ()
+  succeed $ judge $ &now
 
 -- | A memory workspace on these files, its command judged by `judge`.
 pub memory_space : &[(&str, &str)] -> (impl 'static + Send + Sync + Fn(&Files) -> (i32, String)) -> bool -> MemorySpace
 memory_space files judge hang = MemorySpace {
-  files = Arc::new (Mutex::new ((files.iter ().map (\f -> (f.0.to_string (), f.1.to_string ()))).collect ())),
-  log = Arc::new (Mutex::new (Vec::new ())),
+  files = Arc::new $ Mutex::new $ (files.iter ().map (\f -> (f.0.to_string (), f.1.to_string ()))).collect (),
+  log = Arc::new $ Mutex::new $ Vec::new (),
   judge = Arc::new judge,
   hang,
   started = Deferred::new (),
@@ -367,13 +370,13 @@ memory_space files judge hang = MemorySpace {
 -- | The memory workspace as the capability.
 pub space_of : &MemorySpace -> Space
 space_of m = Space {
-  inner = Arc::new (m.clone ()),
+  inner = Arc::new $ m.clone (),
 }
 
 -- | A file's text in a memory workspace, `""` when there is none.
 pub file_of : &MemorySpace -> &str -> String
-file_of m path = ((((m.files.lock ()).unwrap_or_else PoisonError::into_inner).get path).cloned ()).unwrap_or_default ()
+file_of m path = ((m.files.lock ().unwrap_or_else PoisonError::into_inner).get path).cloned ().unwrap_or_default ()
 
 -- | What a memory workspace has logged.
 pub log_of : &MemorySpace -> Vec String
-log_of m = ((m.log.lock ()).unwrap_or_else PoisonError::into_inner).clone ()
+log_of m = (m.log.lock ().unwrap_or_else PoisonError::into_inner).clone ()

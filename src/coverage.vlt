@@ -18,7 +18,7 @@ pub data Target
   -- | The entry's id.
   pub entry String
   -- | The entry's kind.
-  pub kind  Kind
+  pub kind Kind
   -- | The app state it must be exercised in, for an entry with states.
   pub state (Option String)
   -- | The keyframe that must be asserted, for an animation.
@@ -59,11 +59,11 @@ target_line t =
 @derive Debug Clone PartialEq Eq
 pub data KindCount
   -- | The kind.
-  pub kind    Kind
+  pub kind Kind
   -- | Its targets covered.
   pub covered usize
   -- | Its targets.
-  pub total   usize
+  pub total usize
 
 -- | The model's coverage: the totals, the gaps, and the counts per kind.
 @derive Debug Clone PartialEq Eq
@@ -71,21 +71,21 @@ pub data Coverage
   -- | Targets covered.
   pub covered usize
   -- | Targets in all.
-  pub total   usize
+  pub total usize
   -- | The targets no passing scenario covers.
-  pub gaps    (Vec Target)
+  pub gaps (Vec Target)
   -- | The counts of each kind that has targets, in `KINDS` order.
-  pub kinds   (Vec KindCount)
+  pub kinds (Vec KindCount)
 
 -- | What the passing scenarios of these results cover of the model.
 pub coverage : &Model -> &[ScenarioResult] -> Coverage
 coverage m results =
   passed = (results.iter ().filter (\r -> r.outcome == Outcome::Passed)).collect () : Vec (&ScenarioResult)
-  hits = (passed.iter ().flat_map (\r -> r.hits.iter ().cloned ())).collect () : BTreeSet Hit
+  hits   = (passed.iter ().flat_map (\r -> r.hits.iter ().cloned ())).collect () : BTreeSet Hit
   frames = (passed.iter ().flat_map (\r -> r.frames.iter ().cloned ())).collect () : BTreeSet Keyframe
-  all = targets m
-  gaps = ((all.iter ().filter (\t -> !covers (&hits) (&frames) t)).cloned ()).collect () : Vec Target
-  kinds = ((KINDS.iter ().map (\k -> count_kind (*k) (&all) (&gaps))).filter (\c -> c.total > 0)).collect ()
+  all    = targets m
+  gaps   = (all.iter ().filter (\t -> !covers (&hits) (&frames) t)).cloned ().collect () : Vec Target
+  kinds  = ((KINDS.iter ().map (\k -> count_kind (*k) (&all) $ &gaps)).filter (\c -> c.total > 0)).collect ()
   Coverage {
     covered = all.len () - gaps.len (),
     total = all.len (),
@@ -107,7 +107,7 @@ covers hits frames t =
 count_kind : Kind -> &[Target] -> &[Target] -> KindCount
 count_kind k all gaps =
   total = (all.iter ().filter (\t -> t.kind == k)).count ()
-  open = (gaps.iter ().filter (\t -> t.kind == k)).count ()
+  open  = (gaps.iter ().filter (\t -> t.kind == k)).count ()
   KindCount {
     kind = k,
     covered = total - open,
@@ -128,5 +128,5 @@ percent covered total =
 pub coverage_report : &Coverage -> String
 coverage_report c =
   kinds = (c.kinds.iter ().map (\k -> "  {kind_name k.kind | <10} {k.covered}/{k.total}  {percent k.covered k.total}\n")).collect () : String
-  gaps = (c.gaps.iter ().map (\t -> "  not covered: {target_line t}\n")).collect () : String
+  gaps  = (c.gaps.iter ().map (\t -> "  not covered: {target_line t}\n")).collect () : String
   "coverage: {c.covered}/{c.total}  {percent c.covered c.total}\n{kinds}{gaps}"

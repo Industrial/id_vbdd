@@ -83,7 +83,7 @@ pub data Expect
 @derive Debug Clone PartialEq Eq PartialOrd Ord Hash
 pub data Hit
   -- | The model entry's id.
-  pub id    String
+  pub id String
   -- | The app state it is exercised in.
   pub state (Option String)
 
@@ -111,7 +111,7 @@ pub data Step
 @derive Debug Clone PartialEq
 pub data Scenario
   -- | The slug, the last part of the scenario's id.
-  pub slug  String
+  pub slug String
   -- | One line on what it shows.
   pub title String
   -- | Its steps, in order.
@@ -121,9 +121,9 @@ pub data Scenario
 @derive Debug Clone PartialEq
 pub data Rule
   -- | The slug, the middle part of the scenario ids.
-  pub slug      String
+  pub slug String
   -- | The behaviour, in one line.
-  pub title     String
+  pub title String
   -- | Its scenarios.
   pub scenarios (Vec Scenario)
 
@@ -131,7 +131,7 @@ pub data Rule
 @derive Debug Clone PartialEq
 pub data Feature
   -- | The slug, the first part of the scenario ids.
-  pub slug  String
+  pub slug String
   -- | The part of the app, in one line.
   pub title String
   -- | Its rules.
@@ -322,11 +322,11 @@ exit_code c = Expect::Exit c
 @derive Debug Clone PartialEq
 pub data Placed
   -- | The id, `feature/rule/slug`.
-  pub id       String
+  pub id String
   -- | The feature's slug.
-  pub feature  String
+  pub feature String
   -- | The rule's slug.
-  pub rule     String
+  pub rule String
   -- | The scenario.
   pub scenario Scenario
 
@@ -356,16 +356,15 @@ pub fixture_of : &Scenario -> String
 fixture_of s = ((s.steps.iter ().find_map (\st -> given_name st)).unwrap_or "default").to_string ()
 
 given_name : &Step -> Option (&str)
-given_name st =
-  | st is Step::Given name = Some $ name.as_str ()
-  | _                      = None
+given_name (Step::Given name) = Some $ name.as_str ()
+given_name _ = None
 
 -- | Whether a scenario id is selected by a filter: the whole id, or a prefix
 -- | ending at a `/` (a feature, or a feature and a rule). The empty filter selects all.
 pub selected : &str -> &str -> bool
 selected filter id =
   | filter.is_empty () || id == filter = true
-  | _                  = id.starts_with (&"{filter}/")
+  | _                                  = id.starts_with (&"{filter}/")
 
 -- | The model entries a scenario's `when`s exercise.
 pub hits_of : &Scenario -> Vec Hit
@@ -412,10 +411,10 @@ outline features =
 -- | One step, as the outline and the reports show it.
 pub step_line : &Step -> String
 step_line st =
-  | st is Step::Given f         = "given {f}"
-  | st is Step::Setup a         = "given {action_line a}"
-  | st is Step::When hits a     = "when {action_line a}  [{hits_line hits}]"
-  | st is Step::Then q e None   = "then {query_line q}: {expect_line e}"
+  | st is Step::Given f           = "given {f}"
+  | st is Step::Setup a           = "given {action_line a}"
+  | st is Step::When hits a       = "when {action_line a}  [{hits_line hits}]"
+  | st is Step::Then q e None     = "then {query_line q}: {expect_line e}"
   | st is Step::Then q e (Some k) = "then {query_line q}: {expect_line e}  [{k.entry}@{k.frame}]"
 
 hits_line : &[Hit] -> String
@@ -424,7 +423,7 @@ hits_line hits = ((hits.iter ().map hit_line).collect () : Vec String).join ", "
 hit_line : &Hit -> String
 hit_line h =
   | h.state.as_ref () is Some s = "{h.id}@{s}"
-  | _                 = h.id.clone ()
+  | _                           = h.id.clone ()
 
 spaced : &[String] -> String
 spaced xs = xs.join " "
@@ -435,20 +434,20 @@ plus xs = xs.join "+"
 -- | An act, as the outline and the reports show it.
 pub action_line : &Action -> String
 action_line a =
-  | a is Action::Click s        = "click {s}"
-  | a is Action::Key k mods     =
+  | a is Action::Click s         = "click {s}"
+  | a is Action::Key k mods      =
     | mods.is_empty () = "key {k}"
     | _                = "key {plus mods}+{k}"
-  | a is Action::Type t         = "type {t | ?}"
+  | a is Action::Type t          = "type {t | ?}"
   | a is Action::Wheel s dy ctrl =
     | *ctrl = "ctrl+wheel {s} {dy}"
     | _     = "wheel {s} {dy}"
-  | a is Action::Drag f t       = "drag {f} -> {t}"
-  | a is Action::Drop s p       = "drop {p | ?} on {s}"
-  | a is Action::Cli args       = "cli {spaced args}"
-  | a is Action::Inject j       = "inject {j}"
-  | a is Action::Advance ms     = "advance {ms}ms"
-  | a is Action::Snapshot p     = "snapshot {p}"
+  | a is Action::Drag f t        = "drag {f} -> {t}"
+  | a is Action::Drop s p        = "drop {p | ?} on {s}"
+  | a is Action::Cli args        = "cli {spaced args}"
+  | a is Action::Inject j        = "inject {j}"
+  | a is Action::Advance ms      = "advance {ms}ms"
+  | a is Action::Snapshot p      = "snapshot {p}"
 
 -- | A query, as the outline and the reports show it.
 pub query_line : &Query -> String
@@ -461,15 +460,14 @@ query_line q =
 -- | An expectation, as the outline and the reports show it.
 pub expect_line : &Expect -> String
 expect_line e =
-  | e is Expect::Contains s   = "contains {s | ?}"
-  | e is Expect::Lacks s      = "lacks {s | ?}"
-  | e is Expect::Equals s     = "equals {s | ?}"
-  | e is Expect::Exists s     = "{s} exists"
-  | e is Expect::Missing s    = "{s} missing"
-  | e is Expect::Visible s    = "{s} visible"
-  | e is Expect::Hidden s     = "{s} hidden"
-  | e is Expect::Text s t     = "{s} has text {t | ?}"
-  | e is Expect::Attr s n v   = "{s} has {n}={v | ?}"
-  | e is Expect::Count s n    = "{n} x {s}"
-  | e is Expect::Exit c       = "exit {c}"
-
+  | e is Expect::Contains s = "contains {s | ?}"
+  | e is Expect::Lacks s    = "lacks {s | ?}"
+  | e is Expect::Equals s   = "equals {s | ?}"
+  | e is Expect::Exists s   = "{s} exists"
+  | e is Expect::Missing s  = "{s} missing"
+  | e is Expect::Visible s  = "{s} visible"
+  | e is Expect::Hidden s   = "{s} hidden"
+  | e is Expect::Text s t   = "{s} has text {t | ?}"
+  | e is Expect::Attr s n v = "{s} has {n}={v | ?}"
+  | e is Expect::Count s n  = "{n} x {s}"
+  | e is Expect::Exit c     = "exit {c}"

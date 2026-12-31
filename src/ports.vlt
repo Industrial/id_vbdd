@@ -13,8 +13,10 @@ pub type Files = BTreeMap String String
 pub class Workspace
   -- | A file's text.
   read : &Self -> String -> Effect String String
+
   -- | A file written with this text.
   write : &Self -> String -> String -> Effect () String
+
   -- | A command run: its exit code and its output.
   run : &Self -> String -> Effect (i32, String) String
 

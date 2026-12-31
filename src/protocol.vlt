@@ -41,14 +41,14 @@ pub const DUMP_COMMAND : &str = "{{\"dump\":{{}}}}"
 -- | One answer line: its JSON when `ok`, else the app's error.
 pub answer_of : &str -> Result Value String
 answer_of line =
-  parsed = (serde_json::from_str line) : Result Value serde_json::Error
+  parsed = serde_json::from_str line : Result Value serde_json::Error
   | parsed is Err e = Err "not a JSON answer ({e}): {line}"
   | parsed is Ok v  = ok_or_error v
 
 ok_or_error : Value -> Result Value String
 ok_or_error v =
   | v.get "ok" == Some (&Value::Bool true) = Ok v
-  | v.get "error" is Some e                = Err $ ((e.as_str ()).map (\s -> s.to_string ())).unwrap_or (e.to_string ())
+  | v.get "error" is Some e                = Err $ (e.as_str ().map (\s -> s.to_string ())).unwrap_or (e.to_string ())
   | _                                      = Err "an answer without ok: {v}"
 
 -- | The nodes of a dump answer (`{"ok":true,"nodes":[...]}`, or a bare list).

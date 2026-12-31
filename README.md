@@ -310,7 +310,7 @@ yet, and a few refusals in `convert`.
 ## Development
 
 ```sh
-devenv shell -- check       # fmt, clippy -D warnings (missing_docs too), tests, vbdd lint --docs, cargo package
+devenv shell -- check       # fmt, clippy -D warnings (missing_docs too), tests, cargo package, lint (voltaic fmt --check on src, vbdd lint --docs)
 devenv shell -- coverage    # cargo llvm-cov, then id_vcov check against coverage.toml
 devenv shell -- tools-e2e   # convert, lint and mutants on fixtures/crate
 devenv shell -- check-nix   # alejandra, nix flake check

@@ -47,20 +47,20 @@ kind_name k =
 @derive Debug Clone PartialEq Eq
 pub data Entry
   -- | The stable id, `card.stop.arm`.
-  pub id        String
+  pub id String
   -- | How the app is entered here.
-  pub kind      Kind
+  pub kind Kind
   -- | Where it lives, `file:fn`.
-  pub source    String
+  pub source String
   -- | The app states it applies in; empty: any state.
-  pub states    (Vec String)
+  pub states (Vec String)
   -- | An animation's checkpoints, each of which a scenario must assert.
   pub keyframes (Vec String)
   -- | What an app's lint finds at `source` (`onclick ~ NEEDLE`, `key Enter`, `flag --demo`), to
   -- | tell apart several entries in one function; free-form, empty when not needed.
-  pub hook      String
+  pub hook String
   -- | One line on what the entry does.
-  pub what      String
+  pub what String
 
 -- | The interaction model: every way into an app, one entry each.
 @derive Debug Clone PartialEq Eq
@@ -160,13 +160,13 @@ pub data Lint
   -- | Ids the code has and the model misses.
   pub missing (Vec String)
   -- | Ids the model names and the code no longer has.
-  pub stale   (Vec String)
+  pub stale (Vec String)
 
 -- | The model checked against the ids a source scan found.
 pub lint : &Model -> &[String] -> Lint
 lint m found =
-  named  = (m.entries.iter ().map (\e -> e.id.clone ())).collect () : BTreeSet String
-  in_code = (found.iter ().cloned ()).collect () : BTreeSet String
+  named   = (m.entries.iter ().map (\e -> e.id.clone ())).collect () : BTreeSet String
+  in_code = found.iter ().cloned ().collect () : BTreeSet String
   Lint {
     missing = (in_code.difference (&named)).cloned ().collect (),
     stale = (named.difference (&in_code)).cloned ().collect (),

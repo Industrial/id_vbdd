@@ -42,21 +42,21 @@ pub data Outcome
 @derive Debug Clone PartialEq
 pub data ScenarioResult
   -- | The id, `feature/rule/slug`.
-  pub id      String
+  pub id String
   -- | The feature's slug.
   pub feature String
   -- | The rule's slug.
-  pub rule    String
+  pub rule String
   -- | The scenario's title.
-  pub title   String
+  pub title String
   -- | How it ended.
   pub outcome Outcome
   -- | How long it took, in milliseconds.
-  pub millis  u64
+  pub millis u64
   -- | The model entries its `when`s exercised.
-  pub hits    (Vec Hit)
+  pub hits (Vec Hit)
   -- | The keyframes its `then`s asserted.
-  pub frames  (Vec Keyframe)
+  pub frames (Vec Keyframe)
 
 -- | Whether the outcome is what the tree wants: a pass, or an expected failure.
 pub fine : &Outcome -> bool
@@ -87,8 +87,8 @@ result_of p failure millis = ScenarioResult {
   title = p.placed.scenario.title.clone (),
   outcome = judge (&p.expect_fail) failure,
   millis,
-  hits = hits_of (&p.placed.scenario),
-  frames = frames_of (&p.placed.scenario),
+  hits = hits_of $ &p.placed.scenario,
+  frames = frames_of $ &p.placed.scenario,
 }
 
 act_on : &Dyn -> Action -> Effect () DriverError
@@ -100,7 +100,7 @@ act_on d a =
 -- One step. Its failure is the step's line and why.
 step_on : Dyn -> u64 -> Step -> Effect () String
 step_on d patience st =
-  line = step_line (&st)
+  line = step_line $ &st
   | st is Step::Given _    = succeed UNIT
   | st is Step::Setup a    = (act_on (&d) a).map_err (move \e -> "{line}: {e}")
   | st is Step::When _ a   = (act_on (&d) a).map_err (move \e -> "{line}: {e}")
@@ -110,17 +110,16 @@ step_on d patience st =
 pub asked : Dyn -> Query -> Expect -> String -> u64 -> Effect () String
 asked d q e line patience =
   | patience == 0 = ask d q e line
-  | _             = Effect::retry (move \-> ask (Arc::clone (&d)) (q.clone ()) (e.clone ()) (line.clone ())) ((Schedule::spaced (Duration::from_millis POLL_MS)).intersect (Schedule::recurs (patience.div_ceil POLL_MS)))
+  | _             = Effect::retry (move \-> ask (Arc::clone $ &d) (q.clone ()) (e.clone ()) $ line.clone ()) ((Schedule::spaced $ Duration::from_millis POLL_MS).intersect (Schedule::recurs $ patience.div_ceil POLL_MS))
 
 ask : Dyn -> Query -> Expect -> String -> Effect () String
 ask d q e line =
   why = line.clone ()
-  ((d.query q).map_err (move \err -> "{why}: {err}")).flat_map (move \ans -> verdict line (check (&ans) (&e)))
+  ((d.query q).map_err (move \err -> "{why}: {err}")).flat_map (move \ans -> verdict line $ check (&ans) (&e))
 
 verdict : String -> Result () String -> Effect () String
-verdict line checked =
-  | checked is Err why = fail "{line}: {why}"
-  | _                  = succeed UNIT
+verdict line (Err why) = fail "{line}: {why}"
+verdict _ _            = succeed UNIT
 
 -- | The steps in order; the first failure ends them.
 pub steps_on : Dyn -> Vec Step -> Effect () String
@@ -129,7 +128,7 @@ steps_on d steps = steps_within d 0 steps
 -- | The same, each `then` asked again while the patience (ms) lasts.
 pub steps_within : Dyn -> u64 -> Vec Step -> Effect () String
 steps_within d patience steps =
-  each = (steps.into_iter ().map (\st -> step_on (Arc::clone (&d)) patience st)).collect () : Vec (Effect () String)
+  each = (steps.into_iter ().map (\st -> step_on (Arc::clone $ &d) patience st)).collect () : Vec (Effect () String)
   (all each Concurrency::Sequential).map (\_ -> UNIT)
 
 -- What an effect failed with, as a value.
@@ -143,14 +142,14 @@ session d fixture steps = session_within d 0 fixture steps
 -- | The same, each `then` asked again while the patience (ms) lasts.
 pub session_within : Dyn -> u64 -> Fixture -> Vec Step -> Effect (Option String) Never
 session_within d patience fixture steps =
-  runner = Arc::clone $ &d
+  runner  = Arc::clone $ &d
   stopper = Arc::clone $ &d
   started = (d.start fixture).map_err (\e -> "start: {e}")
-  ran = settle $ started.flat_map (move \_ -> steps_within runner patience steps)
+  ran     = settle $ started.flat_map (move \_ -> steps_within runner patience steps)
   ran.flat_map (move \first -> stopped stopper first)
 
 stopped : Dyn -> Option String -> Effect (Option String) Never
-stopped d first = (settle $ (d.stop ()).map_err (\e -> "stop: {e}")).map (move \late -> first.or late)
+stopped d first = (settle $ d.stop ().map_err (\e -> "stop: {e}")).map (move \late -> first.or late)
 
 -- | One scenario on a driver from the factory, timed.
 pub attempt : Drivers -> Mode -> Planned -> Effect ScenarioResult Never
@@ -159,14 +158,14 @@ attempt f mode p = suspend $ move \-> timed (Instant::now ()) f mode p
 timed : Instant -> Drivers -> Mode -> Planned -> Effect ScenarioResult Never
 timed t0 f mode p =
   fixture = Fixture {
-    name = fixture_of (&p.placed.scenario),
+    name = fixture_of $ &p.placed.scenario,
     mode,
   }
-  steps = p.placed.scenario.steps.clone ()
-  opened = ((f.inner.open ()).map Ok).catch (\e -> succeed $ Err "open: {e}") : Effect (Result Drive String) Never
+  steps    = p.placed.scenario.steps.clone ()
+  opened   = (f.inner.open ().map Ok).catch (\e -> succeed $ Err "open: {e}") : Effect (Result Drive String) Never
   patience = f.inner.patience ()
-  ran = opened.flat_map (move \d -> on_driver d patience fixture steps)
-  ran.map (move \failure -> result_of (&p) failure (millis_since t0))
+  ran      = opened.flat_map (move \d -> on_driver d patience fixture steps)
+  ran.map (move \failure -> result_of (&p) failure $ millis_since t0)
 
 on_driver : Result Drive String -> u64 -> Fixture -> Vec Step -> Effect (Option String) Never
 on_driver d patience fixture steps =
@@ -174,7 +173,7 @@ on_driver d patience fixture steps =
   | d is Err why  = succeed $ Some why
 
 millis_since : Instant -> u64
-millis_since t0 = (u64::try_from (t0.elapsed ().as_millis ())).unwrap_or u64::MAX
+millis_since t0 = (u64::try_from $ t0.elapsed ().as_millis ()).unwrap_or u64::MAX
 
 -- | How many scenarios run at once: --jobs when given, else what the factory allows.
 pub width : usize -> usize -> usize
@@ -186,10 +185,10 @@ width jobs parallel =
 pub run_all : Mode -> usize -> Vec Planned -> Effect (Vec ScenarioResult) Never RunnerEnv
 run_all mode jobs plans =
   factory : Need Drivers = need ()
-  factory.flat_map (move \f -> (run_with (Drivers::clone (&f)) mode jobs plans).any_env ())
+  factory.flat_map (move \f -> (run_with (Drivers::clone $ &f) mode jobs plans).any_env ())
 
 -- | Every planned scenario, side by side on drivers from this factory, results in plan order.
 pub run_with : Drivers -> Mode -> usize -> Vec Planned -> Effect (Vec ScenarioResult) Never
 run_with f mode jobs plans =
-  n = width jobs (f.inner.parallel ())
+  n = width jobs $ f.inner.parallel ()
   for_each_par plans (move \p -> attempt (f.clone ()) mode p) (Concurrency::Bounded n)

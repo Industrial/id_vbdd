@@ -7,20 +7,20 @@ import crate::runner::{Outcome, ScenarioResult}
 -- | One scenario's line.
 pub result_line : &ScenarioResult -> String
 result_line r =
-  | &r.outcome is Outcome::Passed               = "PASS   {r.id}  ({r.millis} ms)"
-  | &r.outcome is Outcome::Failed why           = "FAIL   {r.id}  ({r.millis} ms)\n       {why}"
-  | &r.outcome is Outcome::ExpectedFail c why   = "XFAIL  {r.id}  (change {c}: {why})"
-  | &r.outcome is Outcome::UnexpectedPass c     = "XPASS  {r.id}  (change {c} is not implemented, yet this passes: the scenario proves nothing)"
+  | &r.outcome is Outcome::Passed             = "PASS   {r.id}  ({r.millis} ms)"
+  | &r.outcome is Outcome::Failed why         = "FAIL   {r.id}  ({r.millis} ms)\n       {why}"
+  | &r.outcome is Outcome::ExpectedFail c why = "XFAIL  {r.id}  (change {c}: {why})"
+  | &r.outcome is Outcome::UnexpectedPass c   = "XPASS  {r.id}  (change {c} is not implemented, yet this passes: the scenario proves nothing)"
 
 -- | How many scenarios ended each way.
 @derive Debug Clone Copy PartialEq Eq Default
 pub data Tally
   -- | Passed.
-  pub passed     usize
+  pub passed usize
   -- | Failed.
-  pub failed     usize
+  pub failed usize
   -- | Failed as expected: their change is pending.
-  pub expected   usize
+  pub expected usize
   -- | Passed while their change is pending: an error.
   pub unexpected usize
 
@@ -37,16 +37,16 @@ tally results =
 
 kind_of : &Outcome -> u8
 kind_of o =
-  | o is Outcome::Passed             = 0
-  | o is Outcome::Failed _           = 1
-  | o is Outcome::ExpectedFail _ _   = 2
-  | o is Outcome::UnexpectedPass _   = 3
+  | o is Outcome::Passed           = 0
+  | o is Outcome::Failed _         = 1
+  | o is Outcome::ExpectedFail _ _ = 2
+  | o is Outcome::UnexpectedPass _ = 3
 
 -- | The per-scenario lines and the summary.
 pub run_report : &[ScenarioResult] -> String
 run_report results =
   lines = (results.iter ().map (\r -> "{result_line r}\n")).collect () : String
-  t = tally results
+  t     = tally results
   "{lines}{results.len ()} scenarios: {t.passed} passed, {t.failed} failed, {t.expected} expected-fail, {t.unexpected} unexpected pass\n"
 
 -- | Everything that fails the run, one line each. Coverage counts only when the
@@ -64,8 +64,8 @@ gaps problems results cov whole =
 -- | The whole report: problems, scenarios, coverage, and the verdict.
 pub full_report : &[String] -> &[ScenarioResult] -> &Coverage -> bool -> String
 full_report problems results cov whole =
-  probs = (problems.iter ().map (\p -> "problem: {p}\n")).collect () : String
-  verdict = verdict_line (&gaps problems results cov whole)
+  probs   = (problems.iter ().map (\p -> "problem: {p}\n")).collect () : String
+  verdict = verdict_line $ &gaps problems results cov whole
   covered = covered_line cov whole
   "{probs}{run_report results}{covered}{verdict}"
 
@@ -104,14 +104,14 @@ gapcase suite name = "    <testcase classname=\"{suite}\" name=\"{escape name}\"
 -- | The JUnit XML: the scenarios as one suite, and the problems and coverage gaps as another.
 pub junit : &[String] -> &[ScenarioResult] -> &Coverage -> bool -> String
 junit problems results cov whole =
-  t = tally results
-  cases = (results.iter ().map testcase).collect () : String
-  time = seconds $ (results.iter ().map (\r -> r.millis)).sum ()
-  scen = "  <testsuite name=\"scenarios\" tests=\"{results.len ()}\" failures=\"{t.failed + t.unexpected}\" skipped=\"{t.expected}\" time=\"{time}\">\n{cases}  </testsuite>\n"
-  open = open_targets cov whole
+  t      = tally results
+  cases  = (results.iter ().map testcase).collect () : String
+  time   = seconds $ (results.iter ().map (\r -> r.millis)).sum ()
+  scen   = "  <testsuite name=\"scenarios\" tests=\"{results.len ()}\" failures=\"{t.failed + t.unexpected}\" skipped=\"{t.expected}\" time=\"{time}\">\n{cases}  </testsuite>\n"
+  open   = open_targets cov whole
   checks = ((problems.iter ().map (\p -> gapcase "problems" p)).chain (open.iter ().map (\g -> gapcase "coverage" g))).collect () : String
-  n = problems.len () + open.len ()
-  model = "  <testsuite name=\"model\" tests=\"{n}\" failures=\"{n}\" skipped=\"0\" time=\"0.000\">\n{checks}  </testsuite>\n"
+  n      = problems.len () + open.len ()
+  model  = "  <testsuite name=\"model\" tests=\"{n}\" failures=\"{n}\" skipped=\"0\" time=\"0.000\">\n{checks}  </testsuite>\n"
   "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"vbdd\">\n{scen}{model}</testsuites>\n"
 
 covered_line : &Coverage -> bool -> String

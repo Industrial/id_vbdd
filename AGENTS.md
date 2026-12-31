@@ -40,7 +40,7 @@ Run everything through devenv; nothing else is assumed on PATH.
 
 ```sh
 devenv shell -- check       # fmt, clippy -D warnings (missing_docs too), tests, cargo package, lint
-devenv shell -- lint        # vbdd lint --docs on this repository
+devenv shell -- lint        # voltaic fmt --check on src, vbdd lint --docs on this repository
 devenv shell -- tools-e2e   # convert, lint and mutants on fixtures/crate
 devenv shell -- coverage    # cargo llvm-cov, then id_vcov check against coverage.toml
 devenv shell -- check-nix   # alejandra, nix flake check
@@ -66,6 +66,8 @@ in-memory implementation, not an exception. The value may only rise.
 - Every test is a scenario: a behaviour change gets one in `spec/unit/<m>.vlt` of the module it touches
   (having / when / then; `outline` for tables). No `test` blocks, no `#[test]` (only `tests/negative.rs`),
   no `raw` scenarios: `vbdd lint --docs` (in `check`, CI's `lint` job and the pre-commit hook) refuses them.
+- `src/*.vlt` is as `voltaic fmt` (3.1.0, the devenv's) leaves it: `lint` and the pre-commit hook check it.
+  Specs are not formatted (voltaic fmt 3.1.0 puts a whole suite on one line).
 - Every `pub` item, field and variant has a `-- |` doc comment (`vbdd lint --docs`, and rustc's
   `missing_docs` under clippy `-D warnings`).
 - In a spec, the e2e tree's `feature`, `rule`, `scenario`, `when`, `then`, `outline`, `contains`, `lacks` and

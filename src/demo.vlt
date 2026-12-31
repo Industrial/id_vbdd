@@ -25,6 +25,7 @@ import crate::tree::{Action, Feature, Query, advance, attr, click, contains, dum
 
 -- | How long the panel takes to slide open, and how long after a change it saves.
 pub const SLIDE_MS : u64 = 200
+
 -- | How long after a change the app saves it.
 pub const SAVE_MS : u64 = 1000
 
@@ -34,21 +35,21 @@ const UNIT : () = ()
 @derive Debug Clone PartialEq Default
 pub data App
   -- | The count #count shows.
-  pub count      i64
+  pub count i64
   -- | Whether the panel is open.
-  pub open       bool
+  pub open bool
   -- | Milliseconds since the panel opened (the slide's clock).
   pub opened_for u64
   -- | Milliseconds since the last unsaved change, if there is one.
-  pub dirty_for  (Option u64)
+  pub dirty_for (Option u64)
   -- | Whether the last change is saved (#status shows `saved`).
-  pub saved      bool
+  pub saved bool
   -- | The last CLI call's output.
-  pub output     String
+  pub output String
   -- | The last CLI call's exit code.
-  pub exit       i32
+  pub exit i32
   -- | Whether the app is running (between `start` and `stop`).
-  pub running    bool
+  pub running bool
 
 -- | The app on a fixture: `default` (count 0) or `busy` (count 5).
 pub boot : &str -> Result App String
@@ -70,25 +71,25 @@ changed a = App {
 -- | What an act does to the app.
 pub apply : App -> &Action -> Result App String
 apply a act =
-  | !a.running                              = Err "the app is not running".to_string ()
+  | !a.running                                = Err $ "the app is not running".to_string ()
   | act is Action::Click sel && sel == "#inc" = Ok $ changed (App {
     count = a.count + 1,
     ...a
   })
-  | act is Action::Click sel                = Err "no element {sel}"
+  | act is Action::Click sel                  = Err "no element {sel}"
   | act is Action::Key k _ && k == "Escape"   = Ok (App {
     open = !a.open,
     opened_for = 0,
     ...a
   })
-  | act is Action::Key _ _                  = Ok a
-  | act is Action::Inject json              = injected a json
-  | act is Action::Cli args                 = Ok $ ran a args
-  | _                                       = Err "the demo app cannot {crate::tree::action_line act}"
+  | act is Action::Key _ _                    = Ok a
+  | act is Action::Inject json                = injected a json
+  | act is Action::Cli args                   = Ok $ ran a args
+  | _                                         = Err "the demo app cannot {crate::tree::action_line act}"
 
 injected : App -> &str -> Result App String
 injected a json =
-  v = (serde_json::from_str json) : Result serde_json::Value serde_json::Error
+  v = serde_json::from_str json : Result serde_json::Value serde_json::Error
   | v is Ok value = set_from a $ (value.get "set").and_then (\n -> n.as_i64 ())
   | _             = Err "not an event: {json}"
 
@@ -98,7 +99,7 @@ set_from a n =
     count,
     ...a
   })
-  | _               = Err "an event without set".to_string ()
+  | _               = Err $ "an event without set".to_string ()
 
 ran : App -> &[String] -> App
 ran a args =
@@ -123,7 +124,7 @@ ran a args =
 pub tick : App -> u64 -> App
 tick a ms =
   opened_for = (a.opened_for + ms).min SLIDE_MS
-  dirty = a.dirty_for.map (\d -> d + ms)
+  dirty      = a.dirty_for.map (\d -> d + ms)
   | dirty is Some d && d >= SAVE_MS = App {
     opened_for,
     dirty_for = None,
@@ -163,25 +164,25 @@ status_of a =
 pub document : &App -> Vec Node
 document a =
   status = status_of a
-  slide = [("data-anim".to_string (), "panel-slide:{frame a}")].to_vec ()
-  [node "inc" "button" "+" true (Vec::new ()), node "count" "span" (&"{a.count}") true (Vec::new ()), node "panel" "div" "" a.open slide, node "status" "span" status true (Vec::new ())].to_vec ()
+  slide  = [("data-anim".to_string (), "panel-slide:{frame a}")].to_vec ()
+  [node "inc" "button" "+" true (Vec::new ()), node "count" "span" (&"{a.count}") true $ Vec::new (), node "panel" "div" "" a.open slide, node "status" "span" status true $ Vec::new ()].to_vec ()
 
 -- | What a query answers, from the app as it is; a stopped app answers nothing.
 pub answer : &App -> &Query -> Result Answer String
 answer a q =
-  | !a.running         = Err "the app is not running".to_string ()
-  | q is Query::Dump   = Ok $ nodes_answer $ document a
-  | q is Query::Output = Ok (Answer {
+  | !a.running           = Err $ "the app is not running".to_string ()
+  | q is Query::Dump     = Ok $ nodes_answer $ document a
+  | q is Query::Output   = Ok (Answer {
     exit = Some a.exit,
-    ...text_answer (&a.output)
+    ...text_answer $ &a.output
   })
   | q is Query::Run args =
     r = ran (a.clone ()) args
     Ok (Answer {
       exit = Some r.exit,
-      ...text_answer (&r.output)
+      ...text_answer $ &r.output
     })
-  | _                  = Err "the demo app has no graph".to_string ()
+  | _                    = Err $ "the demo app has no graph".to_string ()
 
 -- | The in-memory driver: one app behind a lock.
 pub data DemoDriver
@@ -192,25 +193,24 @@ pub data DemoDriver
 update : &Arc (Mutex App) -> (App -> Result App String) -> Result () String
 update app f =
   mut guard = app.lock ().unwrap_or_else PoisonError::into_inner
-  next = f (guard.clone ())
-  | next is Ok a =
+  next      = f $ guard.clone ()
+  | next is Ok a  =
     *guard := a
     Ok ()
   | next is Err e = Err e
 
 lifted : Result () String -> Effect () DriverError
-lifted r =
-  | r is Err e = fail $ driver_error (&e)
-  | _          = succeed UNIT
+lifted (Err e) = fail $ driver_error $ &e
+lifted _       = succeed UNIT
 
 instance Driver DemoDriver
   start : &Self -> Fixture -> Effect () DriverError
   start it fixture =
     app = Arc::clone $ &it.app
-    (sync $ move \-> update (&app) (move \_ -> (boot (&fixture.name)).map (\a -> App {
+    (sync $ move \-> update (&app) $ move \_ -> (boot $ &fixture.name).map (\a -> App {
       running = true,
       ...a
-    }))).flat_map lifted
+    })).flat_map lifted
 
   stop : &Self -> Effect () DriverError
   stop it =
@@ -220,20 +220,20 @@ instance Driver DemoDriver
   act : &Self -> Action -> Effect () DriverError
   act it action =
     app = Arc::clone $ &it.app
-    (sync $ move \-> update (&app) (move \a -> apply a (&action))).flat_map lifted
+    (sync $ move \-> update (&app) $ move \a -> apply a $ &action).flat_map lifted
 
   query : &Self -> Query -> Effect Answer DriverError
   query it q =
     app = Arc::clone $ &it.app
-    (sync $ move \-> answer (&app.lock ().unwrap_or_else PoisonError::into_inner) (&q)).flat_map answered
+    (sync $ move \-> answer (&app.lock ().unwrap_or_else PoisonError::into_inner) $ &q).flat_map answered
 
   advance : &Self -> u64 -> Effect () DriverError
   advance it ms =
     app = Arc::clone $ &it.app
-    (sync $ move \-> update (&app) (move \a -> Ok $ tick a ms)).flat_map lifted
+    (sync $ move \-> update (&app) $ move \a -> Ok $ tick a ms).flat_map lifted
 
   snapshot : &Self -> String -> Effect () DriverError
-  snapshot it path = fail $ driver_error (&"the demo app has no pixels to write to {path}")
+  snapshot it path = fail $ driver_error $ &"the demo app has no pixels to write to {path}"
 
 stopped : App -> Result App String
 stopped a =
@@ -241,12 +241,12 @@ stopped a =
     running = false,
     ...a
   })
-  | _         = Err "stop: the app is not running".to_string ()
+  | _         = Err $ "stop: the app is not running".to_string ()
 
 answered : Result Answer String -> Effect Answer DriverError
 answered r =
   | r is Ok a  = succeed a
-  | r is Err e = fail $ driver_error (&e)
+  | r is Err e = fail $ driver_error $ &e
 
 -- | A fresh app per scenario, four at once.
 pub data DemoFactory = DemoFactory
@@ -272,29 +272,29 @@ drivers = Drivers {
 pub model : Model
 model =
   toggle = in_states (handler "panel.toggle" "src/demo.vlt:apply") (&["open", "closed"])
-  slide = animation "panel.slide" "src/demo.vlt:tick" (&["0", "0.5", "1"])
+  slide  = animation "panel.slide" "src/demo.vlt:tick" (&["0", "0.5", "1"])
   model_of $ [handler "counter.inc" "src/demo.vlt:apply", toggle, event "counter.set" "src/demo.vlt:injected", timer "autosave" "src/demo.vlt:tick", slide, cli "cli.version" "src/demo.vlt:ran", cli "cli.count" "src/demo.vlt:ran"].to_vec ()
 
 counter : Feature
 counter =
-  once = scenario "once" "One click shows 1" ([when "counter.inc" (click "#inc"), then dump (text "#count" "1")].to_vec ())
-  busy = scenario "busy" "From five, a click shows 6" ([given_fixture "busy", when "counter.inc" (click "#inc"), then dump (text "#count" "6")].to_vec ())
-  set = scenario "set" "An event sets the count" ([when "counter.set" (inject "{{\"set\":42}}"), then dump (text "#count" "42")].to_vec ())
+  once  = scenario "once" "One click shows 1" ([when "counter.inc" (click "#inc"), then dump (text "#count" "1")].to_vec ())
+  busy  = scenario "busy" "From five, a click shows 6" ([given_fixture "busy", when "counter.inc" (click "#inc"), then dump (text "#count" "6")].to_vec ())
+  set   = scenario "set" "An event sets the count" ([when "counter.set" (inject "{{\"set\":42}}"), then dump (text "#count" "42")].to_vec ())
   saved = scenario "saved" "A change is saved after a second" ([given_act (click "#inc"), when "autosave" (advance 999), then dump (text "#status" ""), when "autosave" (advance 1), then dump (text "#status" "saved")].to_vec ())
-  cap = scenario "nine" "The count stops at nine" ([given_fixture "busy", given_act (click "#inc"), given_act (click "#inc"), given_act (click "#inc"), given_act (click "#inc"), when "counter.inc" (click "#inc"), then dump (text "#count" "9")].to_vec ())
+  cap   = scenario "nine" "The count stops at nine" ([given_fixture "busy", given_act $ click "#inc", given_act $ click "#inc", given_act $ click "#inc", given_act $ click "#inc", when "counter.inc" (click "#inc"), then dump (text "#count" "9")].to_vec ())
   feature "counter" "The counter" ([rule "inc" "Clicking + adds one" ([once, busy].to_vec ()), rule "set" "Events and time change it too" ([set, saved].to_vec ()), rule "cap" "It stops at nine" ([cap].to_vec ())].to_vec ())
 
 panel : Feature
 panel =
-  opens = scenario "opens" "Escape opens the closed panel" ([when_in "panel.toggle" "closed" (key "Escape"), then dump (visible "#panel")].to_vec ())
+  opens  = scenario "opens" "Escape opens the closed panel" ([when_in "panel.toggle" "closed" (key "Escape"), then dump (visible "#panel")].to_vec ())
   closes = scenario "closes" "Escape closes the open panel" ([given_act (key "Escape"), when_in "panel.toggle" "open" (key "Escape"), then dump (hidden "#panel")].to_vec ())
-  slides = scenario "slides" "The panel slides open in three frames" ([when_all ([hit_in "panel.toggle" "closed", hit "panel.slide"].to_vec ()) (key "Escape"), then_frame "panel.slide" "0" dump (attr "#panel" "data-anim" "panel-slide:0"), given_act (advance 100), then_frame "panel.slide" "0.5" dump (attr "#panel" "data-anim" "panel-slide:0.5"), given_act (advance 100), then_frame "panel.slide" "1" dump (attr "#panel" "data-anim" "panel-slide:1")].to_vec ())
+  slides = scenario "slides" "The panel slides open in three frames" ([when_all ([hit_in "panel.toggle" "closed", hit "panel.slide"].to_vec ()) (key "Escape"), then_frame "panel.slide" "0" dump (attr "#panel" "data-anim" "panel-slide:0"), given_act $ advance 100, then_frame "panel.slide" "0.5" dump (attr "#panel" "data-anim" "panel-slide:0.5"), given_act $ advance 100, then_frame "panel.slide" "1" dump (attr "#panel" "data-anim" "panel-slide:1")].to_vec ())
   feature "panel" "The panel" ([rule "toggle" "Escape toggles it" ([opens, closes].to_vec ()), rule "slide" "It slides" ([slides].to_vec ())].to_vec ())
 
 command_line : Feature
 command_line =
-  version = scenario "version" "--version names the app" ([when "cli.version" (run_cli (&["--version"])), then output (equals "demo 1.0"), then output (exit_code 0)].to_vec ())
-  count = scenario "count" "count prints the count" ([given_fixture "busy", when "cli.count" (run_cli (&["count"])), then output (contains "5")].to_vec ())
+  version = scenario "version" "--version names the app" ([when "cli.version" (run_cli $ &["--version"]), then output (equals "demo 1.0"), then output (exit_code 0)].to_vec ())
+  count   = scenario "count" "count prints the count" ([given_fixture "busy", when "cli.count" (run_cli $ &["count"]), then output (contains "5")].to_vec ())
   feature "cli" "The command line" ([rule "info" "It tells" ([version, count].to_vec ())].to_vec ())
 
 -- | The demo's features: the counter, the panel and the command line.
@@ -305,7 +305,7 @@ features = [counter (), panel (), command_line ()].to_vec ()
 pub changes : Vec Change
 changes =
   first = adds (implemented "0001-counter" "The counter" "A count to show the runner on.") (&["counter/inc/once", "counter/inc/busy"])
-  cap = adds (proposed "0002-cap" "The count stops at nine" "One digit is all the display has.") (&["counter/cap/nine"])
+  cap   = adds (proposed "0002-cap" "The count stops at nine" "One digit is all the display has.") (&["counter/cap/nine"])
   [first, cap].to_vec ()
 
 -- | The demo suite, which the bare `vbdd` runs.

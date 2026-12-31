@@ -51,7 +51,7 @@ const UNIT : () = ()
 -- | The file names in a directory; none when it does not exist.
 pub names_in : &str -> Vec String
 names_in dir =
-  listed = (std::fs::read_dir dir).map (\entries -> ((entries.filter_map (\e -> e.ok ())).map (\e -> e.file_name ().to_string_lossy ().into_owned ())).collect ()) : Result (Vec String) std::io::Error
+  listed    = (std::fs::read_dir dir).map (\entries -> ((entries.filter_map (\e -> e.ok ())).map (\e -> e.file_name ().to_string_lossy ().into_owned ())).collect ()) : Result (Vec String) std::io::Error
   mut names = listed.unwrap_or_default ()
   names.sort ()
   names
@@ -62,21 +62,20 @@ write_all writes =
   mut it = writes.iter ()
   loop
     Some w = it.next () else break
-    (write_one (&w.0) (&w.1))?
+    (write_one (&w.0) $ &w.1)?
   Ok ()
 
 write_one : &str -> &str -> Result () String
 write_one path content =
   parent = (std::path::Path::new path).parent ()
-  made = (parent.filter (\p -> !p.as_os_str ().is_empty ())).map std::fs::create_dir_all
+  made   = (parent.filter (\p -> !p.as_os_str ().is_empty ())).map std::fs::create_dir_all
   | made is Some (Err e) = Err "cannot make the directory of {path}: {e}"
   | _                    = (std::fs::write path content).map_err (\e -> "cannot write {path}: {e}")
 
 -- The changes directory a command needs listed (only `change new` does).
 changes_dir : &Command -> String
-changes_dir c =
-  | c is Command::ChangeNew dir _ = dir.clone ()
-  | _                             = CHANGES.to_string ()
+changes_dir (Command::ChangeNew dir _) = dir.clone ()
+changes_dir _ = CHANGES.to_string ()
 
 -- | What the program does with a finished command.
 pub deliver : Done -> Effect () VbddError
@@ -84,7 +83,7 @@ deliver d = suspend $ move \-> delivered d
 
 delivered : Done -> Effect () VbddError
 delivered d =
-  written = write_all (&d.writes)
+  written = write_all $ &d.writes
   print! \-> "{d.out}"
   | written is Err e = fail $ VbddError::Io e
   | !d.ok            = fail VbddError::Gaps
@@ -95,14 +94,14 @@ pub program : Suite -> Vec String -> Effect () VbddError RunnerEnv
 program s args =
   | parse_args (&args) is Err why = fail $ VbddError::Usage why
   | parse_args (&args) is Ok c    =
-    names = names_in (&changes_dir (&c))
-    ((execute s c names).widen ()).flat_map (\d -> (deliver d).any_env ())
+    names = names_in $ &changes_dir (&c)
+    (execute s c names).widen ().flat_map (\d -> (deliver d).any_env ())
 
 -- | The program on these arguments: the tools on the disk, everything else on the suite and drivers.
 pub main_args : Suite -> Drivers -> Vec String -> ExitCode
 main_args s drivers args
-  | parse_args (&args) is Ok (Command::Convert files) = told $ convert_main (&files)
-  | parse_args (&args) is Ok (Command::Lint o dir)    = told $ lint_main o (&dir)
+  | parse_args (&args) is Ok (Command::Convert files) = told $ convert_main $ &files
+  | parse_args (&args) is Ok (Command::Lint o dir)    = told $ lint_main o $ &dir
   | parse_args (&args) is Ok (Command::Mutants o)     = run_main (mutants_main o) HNil (RunMainConfig::minimal ())
   | _                                                 = run_main (program s args) (runner_env drivers) (RunMainConfig::minimal ())
 
@@ -140,7 +139,7 @@ walk root rel =
   dir =
     | rel.is_empty () = root.to_string ()
     | _               = "{root}/{rel}"
-  ((names_in (&dir)).into_iter ().flat_map (\name -> entry root rel (&dir) (&name))).collect ()
+  ((names_in $ &dir).into_iter ().flat_map (\name -> entry root rel (&dir) $ &name)).collect ()
 
 entry : &str -> &str -> &str -> &str -> Vec (String, String)
 entry root rel dir name =
@@ -148,11 +147,11 @@ entry root rel dir name =
     | rel.is_empty () = name.to_string ()
     | _               = "{rel}/{name}"
   full = "{dir}/{name}"
-  | (std::path::Path::new (&full)).is_dir () =
-    | walked name = walk root (&path)
+  | (std::path::Path::new $ &full).is_dir () =
+    | walked name = walk root $ &path
     | _           = Vec::new ()
-  | wanted name = ((read_text (&full)).map (\t -> (path, t))).into_iter ().collect ()
-  | _ = Vec::new ()
+  | wanted name                              = ((read_text $ &full).map (\t -> (path, t))).into_iter ().collect ()
+  | _                                        = Vec::new ()
 
 -- | `vbdd lint [DIR]`: the report and the exit code, 0 when clean, 1 on a finding.
 pub lint_main : LintOptions -> &str -> (String, u8)
@@ -169,13 +168,13 @@ pub data LiveSpace = LiveSpace
 
 instance Workspace LiveSpace
   read : &Self -> String -> Effect String String
-  read it path = suspend (move \-> lifted ((std::fs::read_to_string (&path)).map_err (\e -> "cannot read {path}: {e}")))
+  read it path = suspend $ move \-> lifted $ (std::fs::read_to_string $ &path).map_err (\e -> "cannot read {path}: {e}")
 
   write : &Self -> String -> String -> Effect () String
-  write it path text = suspend (move \-> lifted ((std::fs::write (&path) text).map_err (\e -> "cannot write {path}: {e}")))
+  write it path text = suspend $ move \-> lifted $ (std::fs::write (&path) text).map_err (\e -> "cannot write {path}: {e}")
 
   run : &Self -> String -> Effect (i32, String) String
-  run it cmd = suspend (move \-> lifted (ran (&cmd)))
+  run it cmd = suspend $ move \-> lifted $ ran $ &cmd
 
 -- A Result as an effect.
 lifted : given <A: Send + 'static> Result A String -> Effect A String
@@ -184,9 +183,9 @@ lifted r = r.map_or_else fail succeed
 -- `sh -c cmd`: its exit code (-1 when a signal ended it) and its stdout and stderr.
 ran : &str -> Result (i32, String) String
 ran cmd =
-  out = ((((std::process::Command::new "sh").arg "-c").arg cmd).output ()).map_err (\e -> "cannot run sh -c {cmd}: {e}")
+  out  = (((std::process::Command::new "sh").arg "-c").arg cmd).output ().map_err (\e -> "cannot run sh -c {cmd}: {e}")
   done = out?
-  Ok ((done.status.code ().unwrap_or (-1), "{String::from_utf8_lossy (&done.stdout)}{String::from_utf8_lossy (&done.stderr)}"))
+  Ok (done.status.code ().unwrap_or (-1), "{String::from_utf8_lossy (&done.stdout)}{String::from_utf8_lossy (&done.stderr)}")
 
 -- | The disk as the capability `mutants` needs.
 pub live_space : Space
@@ -208,8 +207,8 @@ shown r min =
 
 -- | An app's `vbdd`: its suite and drivers, on the process's arguments.
 pub main_with : Suite -> Drivers -> ExitCode
-main_with s drivers = main_args s drivers $ (std::env::args ().skip 1).collect ()
+main_with s drivers = main_args s drivers $ ((std::env::args ()).skip 1).collect ()
 
 -- | The bare `vbdd`: the demo app's suite.
 pub start : ExitCode
-start = main_with (crate::demo::demo_suite ()) (crate::demo::drivers ())
+start = main_with (crate::demo::demo_suite ()) $ crate::demo::drivers ()
