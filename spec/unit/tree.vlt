@@ -1,0 +1,123 @@
+-- The e2e tree's scenarios: flatten gives ids in tree order, a scenario's fixture is its given,
+-- filters select whole ids and slash-ended prefixes, hits and keyframes are collected from the
+-- steps, and the outline and every act, query and expectation have their line. The tree's own
+-- `feature`, `rule`, `scenario`, `when`, `then`, `contains` and `lacks` are named by `super::`:
+-- the unit layer's have those names here.
+
+import super::{Action, Feature, Hit, Keyframe, Placed, action_line, advance, attr, count, drag, drop_on, equals, exists, exit_code, expect_line, fixture_of, flatten, frames_of, given_act, given_fixture, graph, hidden, hit, hit_in, hits_of, inject, key, key_with, missing, output, query_line, run_cli, run_query, selected, snapshot, step_line, text, then_frame, type_text, visible, wheel, when_all, when_in}
+
+-- | What a tree scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub placed (Vec Placed)
+  pub text String
+  pub hits (Vec Hit)
+  pub frames (Vec Keyframe)
+  pub flag bool
+
+-- Feature counter: a scenario with a fixture, two acts and a check, and one asserting a
+-- keyframe; feature empty with no rule.
+sample : Vec Feature
+sample =
+  steps = Vec::from ([given_fixture "empty", super::when "c.inc" (click "#inc"), when_in "p.toggle" "closed" (key "Escape"), super::then (super::dump ()) (text "#count" "1")])
+  second = Vec::from ([then_frame "p.open" "0.5" (super::dump ()) (attr "#panel" "data-anim" "open:0.5")])
+  rules = Vec::from ([super::rule "inc" "Clicking adds one" (Vec::from ([super::scenario "once" "One click" steps, super::scenario "frame" "Halfway" second]))])
+  Vec::from ([super::feature "counter" "The counter" rules, super::feature "empty" "Nothing yet" (Vec::new ())])
+
+click : &str -> Action
+click sel = super::click sel
+
+placed : W -> W
+placed w = W { placed = flatten (&sample ()), ...w }
+
+strings : &[&str] -> Vec String
+strings xs = crate::model::strings xs
+
+expected_outline : &'static str
+expected_outline = "counter  The counter\n  inc  Clicking adds one\n    once  One click\n      given empty\n      when click #inc  [c.inc]\n      when key Escape  [p.toggle@closed]\n      then dump: #count has text \"1\"\n    frame  Halfway\n      then dump: #panel has data-anim=\"open:0.5\"  [p.open@0.5]\nempty  Nothing yet\n"
+
+-- | The e2e tree's scenarios.
+pub suite : Suite W
+suite = feature "tree" "The tree of e2e tests" ([
+  rule "placed" "scenarios placed in the tree" ([
+    scenario "flatten" "flatten gives every scenario its feature/rule/slug id, in order" ([
+      when "the sample tree is flattened" placed,
+      then "the ids are feature/rule/slug, in tree order" (\w -> eq ((w.placed.iter ().map (\p -> p.id.clone ())).collect () : Vec String) (strings (&["counter/inc/once", "counter/inc/frame"]))),
+      then "each knows its feature and rule" (\w -> all ([eq (w.placed[0].feature.as_str ()) "counter", eq (w.placed[0].rule.as_str ()) "inc"]))
+    ]),
+    scenario "fixture" "a scenario's fixture is its given, else default" ([
+      when "the sample tree is flattened" placed,
+      then "the first starts from its given, the second from default" (\w -> eq ((w.placed.iter ().map (\p -> fixture_of (&p.scenario))).collect () : Vec String) (strings (&["empty", "default"])))
+    ]),
+    scenario "hits-frames" "hits and frames are collected from the steps" ([
+      when "the sample tree is flattened" placed,
+      when "the first scenario's hits and frames are collected" (\w -> W { hits = hits_of (&w.placed[0].scenario), frames = frames_of (&w.placed[0].scenario), ...w }),
+      then "its two whens' hits, no keyframe" (\w -> all ([eq (w.hits.clone ()) (Vec::from ([hit "c.inc", hit_in "p.toggle" "closed"])), len (&w.frames) 0])),
+      when "the second scenario's frames are collected" (\w -> W { frames = frames_of (&w.placed[1].scenario), ...w }),
+      then "its keyframe" (\w -> eq (w.frames.clone ()) (Vec::from ([Keyframe { entry = "p.open".to_string (), frame = "0.5".to_string () }])))
+    ]),
+  ]),
+  rule "filters" "filters select whole ids and slash-ended prefixes" ([
+    outline "selected" "whether the filter selects the id" ([
+      (("", "a/b/c"), true),
+      (("a", "a/b/c"), true),
+      (("a/b", "a/b/c"), true),
+      (("a/b/c", "a/b/c"), true),
+      (("a/b/cd", "a/b/c"), false),
+      (("ab", "abc/d/e"), false),
+    ]) (\row -> [
+      when "the filter is applied" (move \w -> W { flag = selected (row.0).0 (row.0).1, ...w }),
+      then "it is the row's answer" (move \w -> eq w.flag row.1)
+    ]),
+  ]),
+  rule "lines" "the outline and the lines of steps, acts, queries and expectations" ([
+    scenario "outline" "the outline shows features, rules, scenarios and steps" ([
+      when "the sample tree is outlined" (\w -> W { text = super::outline (&sample ()), ...w }),
+      then "every level, each step on its line" (\w -> eq (w.text.as_str ()) (expected_outline ()))
+    ]),
+    outline_named "act" "every act has a line" ([
+      ("key-mods", (key_with "s" (&["ctrl", "shift"]), "key ctrl+shift+s")),
+      ("type", (type_text "hi", "type \"hi\"")),
+      ("ctrl-wheel", (wheel "#c" (-1) true, "ctrl+wheel #c -1")),
+      ("wheel", (wheel "#c" 2 false, "wheel #c 2")),
+      ("drag", (drag "#a" "#b", "drag #a -> #b")),
+      ("drop", (drop_on "#a" "/x", "drop \"/x\" on #a")),
+      ("cli", (run_cli (&["ls", "-l"]), "cli ls -l")),
+      ("inject", (inject "[1]", "inject [1]")),
+      ("advance", (advance 16, "advance 16ms")),
+      ("snapshot", (snapshot "/tmp/a.png", "snapshot /tmp/a.png")),
+    ]) (\row -> [
+      when "the act is shown" (move \w -> W { text = action_line (&row.0), ...w }),
+      then "it is the row's line" (move \w -> eq (w.text.as_str ()) row.1)
+    ]),
+    outline_named "step" "setup acts and acts on several entries have their lines" ([
+      ("setup", (given_act (click "#x"), "given click #x")),
+      ("when-all", (when_all (Vec::from ([hit "a", hit_in "b" "s"])) (click "#x"), "when click #x  [a, b@s]")),
+    ]) (\row -> [
+      when "the step is shown" (move \w -> W { text = step_line (&row.0), ...w }),
+      then "it is the row's line" (move \w -> eq (w.text.as_str ()) row.1)
+    ]),
+    outline_named "query" "every query has a line" ([
+      ("output", (output (), "output")),
+      ("run", (run_query (&["ls"]), "run ls")),
+      ("graph", (graph (&["sessions"]), "graph sessions")),
+    ]) (\row -> [
+      when "the query is shown" (move \w -> W { text = query_line (&row.0), ...w }),
+      then "it is the row's line" (move \w -> eq (w.text.as_str ()) row.1)
+    ]),
+    outline_named "expect" "every expectation has a line" ([
+      ("contains", (super::contains "a", "contains \"a\"")),
+      ("lacks", (super::lacks "a", "lacks \"a\"")),
+      ("equals", (equals "a", "equals \"a\"")),
+      ("exists", (exists "#a", "#a exists")),
+      ("missing", (missing "#a", "#a missing")),
+      ("visible", (visible "#a", "#a visible")),
+      ("hidden", (hidden "#a", "#a hidden")),
+      ("count", (count ".a" 2, "2 x .a")),
+      ("exit", (exit_code 1, "exit 1")),
+    ]) (\row -> [
+      when "the expectation is shown" (move \w -> W { text = expect_line (&row.0), ...w }),
+      then "it is the row's line" (move \w -> eq (w.text.as_str ()) row.1)
+    ]),
+  ]),
+])

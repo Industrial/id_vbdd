@@ -24,10 +24,14 @@ import crate::mutants::{MutantsOptions, Run, mutants, passed}
 import crate::ports::{Space, Workspace}
 import crate::suite::Suite
 
+-- | Why the program failed; its exit code comes from `run_main`.
 @derive Clone PartialEq Eq
 pub data VbddError
+  -- | A command line that does not parse: why, and the usage after it.
   = Usage String
+  -- | A file that could not be read or written, or a tool's own failure.
   | Io String
+  -- | The run has gaps.
   | Gaps
 
 instance std::fmt::Display VbddError
@@ -44,7 +48,7 @@ instance std::fmt::Debug VbddError
 
 const UNIT : () = ()
 
--- The file names in a directory; none when it does not exist.
+-- | The file names in a directory; none when it does not exist.
 pub names_in : &str -> Vec String
 names_in dir =
   listed = (std::fs::read_dir dir).map (\entries -> ((entries.filter_map (\e -> e.ok ())).map (\e -> e.file_name ().to_string_lossy ().into_owned ())).collect ()) : Result (Vec String) std::io::Error
@@ -52,7 +56,7 @@ names_in dir =
   names.sort ()
   names
 
--- Write each file, making its directory first.
+-- | Write each file, making its directory first.
 pub write_all : &[(String, String)] -> Result () String
 write_all writes =
   mut it = writes.iter ()
@@ -74,7 +78,7 @@ changes_dir c =
   | c is Command::ChangeNew dir _ = dir.clone ()
   | _                             = CHANGES.to_string ()
 
--- What the program does with a finished command.
+-- | What the program does with a finished command.
 pub deliver : Done -> Effect () VbddError
 deliver d = suspend $ move \-> delivered d
 
@@ -86,7 +90,7 @@ delivered d =
   | !d.ok            = fail VbddError::Gaps
   | _                = succeed UNIT
 
--- The program: the arguments (without the program name), parsed and executed.
+-- | The program: the arguments (without the program name), parsed and executed.
 pub program : Suite -> Vec String -> Effect () VbddError RunnerEnv
 program s args =
   | parse_args (&args) is Err why = fail $ VbddError::Usage why
@@ -94,6 +98,7 @@ program s args =
     names = names_in (&changes_dir (&c))
     ((execute s c names).widen ()).flat_map (\d -> (deliver d).any_env ())
 
+-- | The program on these arguments: the tools on the disk, everything else on the suite and drivers.
 pub main_args : Suite -> Drivers -> Vec String -> ExitCode
 main_args s drivers args
   | parse_args (&args) is Ok (Command::Convert files) = told $ convert_main (&files)
@@ -201,83 +206,10 @@ shown r min =
   | passed (&r) min = succeed UNIT
   | _               = fail $ VbddError::Io "under --min {min}% killed"
 
--- An app's `vbdd`: its suite and drivers, on the process's arguments.
+-- | An app's `vbdd`: its suite and drivers, on the process's arguments.
 pub main_with : Suite -> Drivers -> ExitCode
 main_with s drivers = main_args s drivers $ (std::env::args ().skip 1).collect ()
 
--- The bare `vbdd`: the demo app's suite.
+-- | The bare `vbdd`: the demo app's suite.
 pub start : ExitCode
 start = main_with (crate::demo::demo_suite ()) (crate::demo::drivers ())
-
-@cfg test
-import id_effect::{Cause, Exit}
-
-@cfg test
-scratch : &str -> String
-scratch name =
-  dir = std::env::temp_dir ().join "id_vbdd-test-{std::process::id ()}-{name}"
-  _gone = std::fs::remove_dir_all (&dir)
-  dir.to_string_lossy ().into_owned ()
-
-@cfg test
-args : &[&str] -> Vec String
-args xs = crate::model::strings xs
-
-@cfg test
-read : &str -> String
-read path = (std::fs::read_to_string path).unwrap_or_default ()
-
-test "names in a directory, sorted; none for a missing one"
-  dir = scratch "names"
-  _ok = write_all (&[("{dir}/b.vlt", "x".to_string ()), ("{dir}/a.vlt", "y".to_string ())])
-  assert! \-> names_in (&dir) == args (&["a.vlt", "b.vlt"])
-  assert! \-> (names_in (&"{dir}/nope")).is_empty ()
-
-test "writing makes the directories, and reports what it cannot write"
-  dir = scratch "write"
-  assert! \-> write_all (&[("{dir}/deep/er/f.xml", "<x/>".to_string ())]) == Ok ()
-  assert! \-> read (&"{dir}/deep/er/f.xml") == "<x/>"
-  under_a_file = "{dir}/deep/er/f.xml/g"
-  assert! \-> (write_all (&[(under_a_file, String::new ())])).is_err ()
-  assert! \-> (write_all (&[("{dir}/deep", String::new ())])).is_err ()
-
-test "delivering a run: written and ok, a gap, or a write that failed"
-  dir = scratch "deliver"
-  ok = Done {
-    out = String::new (),
-    writes = [("{dir}/j.xml", "<x/>".to_string ())].to_vec (),
-    ok = true,
-  }
-  written = (deliver ok).block_on ()
-  assert! \-> matches!(written, Exit::Success(_))
-  gap = (deliver $ crate::cli::done "" false).block_on ()
-  assert! \-> matches!(gap, Exit::Failure(Cause::Fail(VbddError::Gaps)))
-  bad = Done {
-    out = String::new (),
-    writes = [("{dir}/j.xml/k", String::new ())].to_vec (),
-    ok = true,
-  }
-  failed = (deliver bad).block_on ()
-  assert! \-> matches!(failed, Exit::Failure(Cause::Fail(VbddError::Io(_))))
-
-test "errors read as what went wrong"
-  usage = VbddError::Usage ("unknown command: x".to_string ())
-  assert! \-> (usage.to_string ()).starts_with "unknown command: x\nusage: vbdd run"
-  io = VbddError::Io ("disk".to_string ())
-  assert! \-> "{io | ?}" == "disk"
-  assert! \-> VbddError::Gaps.to_string () == "the run has gaps"
-
-test "the program: a usage error, a passing run, and the exit codes"
-  dir = scratch "program"
-  env = runner_env $ crate::demo::drivers ()
-  bad = ((program (crate::demo::demo_suite ()) (args (&["walk"]))).provide_all (env.clone ())).block_on ()
-  assert! \-> matches!(bad, Exit::Failure(Cause::Fail(VbddError::Usage(_))))
-  junit = "{dir}/j.xml"
-  ran = ((program (crate::demo::demo_suite ()) ([("run".to_string ()), ("--junit".to_string ()), junit.clone ()].to_vec ())).provide_all env).block_on ()
-  assert! \-> matches!(ran, Exit::Success(_))
-  assert! \-> (read (&junit)).contains "<testsuites name=\"vbdd\">"
-  assert! \-> main_args (crate::demo::demo_suite ()) (crate::demo::drivers ()) (args (&["tree"])) == ExitCode::SUCCESS
-  assert! \-> main_args (crate::demo::demo_suite ()) (crate::demo::drivers ()) (args (&["walk"])) == ExitCode::FAILURE
-  nested = "{dir}/changes"
-  assert! \-> main_args (crate::demo::demo_suite ()) (crate::demo::drivers ()) ([("change".to_string ()), ("new".to_string ()), ("x".to_string ()), ("--changes".to_string ()), nested.clone ()].to_vec ()) == ExitCode::SUCCESS
-  assert! \-> names_in (&nested) == args (&["0001-x.vlt"])

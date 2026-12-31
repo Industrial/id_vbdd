@@ -1,10 +1,10 @@
 -- The unit layer's own scenarios: it runs them on itself through `module!`, as an app does.
 -- Inner suites (`counting`, `failing`) are run by `when` steps and their outcomes checked, so
--- a runner that passed everything would fail here; the `test` block in src/unit.vlt is the
+-- a runner that passed everything would fail here; tests/negative.rs is the
 -- negative control for `check` itself.
 
 import std::panic::{AssertUnwindSafe, catch_unwind}
-import super::{Check, Outcome, Suite, check, check_with, glob, junit, junit_path, lines, render, run}
+import super::{Check, Failure, Outcome, Suite, check, check_with, glob, junit, junit_path, lines, render, run}
 
 -- The world: what a scenario of the unit layer sets up, does and looks at.
 @derive Debug Clone Default
@@ -88,10 +88,14 @@ dir_in_the_way =
 
 -- Raw scenarios, as `vbdd convert` writes them: one whose body returns, one whose body panics.
 raw_good : Suite W
-raw_good = feature "r" "R" ([raw "ok" "fine" (\-> ())])
+raw_good = feature "r" "R" ([(raw) "ok" "fine" (\-> ())])
 
 raw_broken : Suite W
-raw_broken = feature "r" "R" ([raw "no" "broken" (\-> panic! ("nope"))])
+raw_broken = feature "r" "R" ([(raw) "no" "broken" (\-> panic! ("nope"))])
+
+-- A suite of one outline with named rows.
+named_rows : Suite W
+named_rows = feature "f" "F" ([outline_named "o" "O" ([("small", 1), ("big", 9)]) (\_ -> [then "r" (\w -> eq w.n 0)])])
 
 -- | The unit layer's scenarios.
 pub suite : Suite W
@@ -111,10 +115,7 @@ suite = feature "unit" "The unit layer" ([
     ]),
     outline_named "named" "a named outline row is slug#name" ([("small", 1), ("big", 9)]) (\row -> [
       having "the row" (move \w -> W { n = row, ...w }),
-      when "a suite of one named outline runs" (\w -> W {
-        outcomes = run (&feature "f" "F" ([outline_named "o" "O" ([("small", 1), ("big", 9)]) (\_ -> [then "r" (\w -> eq w.n 0)])])) None,
-        ...w
-      }),
+      when "a suite of one named outline runs" (\w -> W { outcomes = run (&named_rows ()) None, ...w }),
       then "both rows have their names" (\w -> eq (ids (&w.outcomes)) (Vec::from (["f/o#small", "f/o#big"].map (\s -> s.to_string ()))))
     ]),
   ]),
@@ -166,6 +167,8 @@ suite = feature "unit" "The unit layer" ([
       ("all", (all ([eq 1 1, is_true true]), "ok")),
       ("all-fails", (all ([eq 1 1, eq 1 2, is_true false]), "2 of 3 checks failed: expected 2; true, got 1; false")),
       ("fail", (fail "my own reason", "my own reason")),
+      ("expected-only", (Err (Failure { expected = "1".to_string (), actual = String::new (), note = "n".to_string () }), "n: expected 1, got ")),
+      ("actual-only", (Err (Failure { expected = String::new (), actual = "2".to_string (), note = String::new () }), "expected , got 2")),
     ]) (\row -> [
       when "the check is shown" (move \w -> W { text = shown (&row.0), ...w }),
       then "it says what the row says" (move \w -> eq (w.text.as_str ()) row.1)

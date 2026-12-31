@@ -1,0 +1,131 @@
+-- The demo app's scenarios: fixtures boot it, a stopped app refuses everything, acts, injected
+-- events and the CLI change it, time saves a change and slides the panel, and its suite is
+-- sound. The suite itself runs end to end in runner.vlt's scenarios and `vbdd run`.
+
+import super::{App, SLIDE_MS, answer, apply, boot, demo_suite, drivers, frame, stopped, tick}
+import crate::driver::Answer
+import crate::tree::{click, drag, dump, graph, inject, key, run_cli, run_query}
+
+-- | What a demo scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub app App
+  pub next (Option (Result App String))
+  pub answer (Option (Result Answer String))
+  pub frames (Vec String)
+  pub lines (Vec String)
+  pub n usize
+  pub ms u64
+
+running : W -> W
+running w = W { app = App { running = true, ...App::default () }, ...w }
+
+acted : W -> crate::tree::Action -> W
+acted w act = W { next = Some (apply (w.app.clone ()) (&act)), ...w }
+
+-- The app after the act, when it was taken.
+next : &W -> App
+next w = ((w.next.clone ()).and_then (\r -> r.ok ())).unwrap_or_default ()
+
+refused : &W -> &str -> Check
+refused w why = eq (w.next.clone ()) (Some (Err (why.to_string ())))
+
+-- | The demo app's scenarios.
+pub suite : Suite W
+suite = feature "demo" "The demo app and its driver" ([
+  rule "boot" "fixtures and a stopped app" ([
+    outline "fixtures" "fixtures boot the app" ([
+      ("default", Ok 0),
+      ("busy", Ok 5),
+      ("x", Err "no fixture x"),
+    ]) (\row -> [
+      when "the fixture boots" (move \w -> W { next = Some (boot row.0), ...w }),
+      then "the count is the row's, or the error" (move \w -> eq (w.next.clone ().map (\r -> r.map (\a -> a.count))) (Some (row.1.map_err (\e -> e.to_string ()))))
+    ]),
+    scenario "stopped" "a stopped app takes no acts and answers no queries" ([
+      when "a click is taken by a stopped app" (\w -> acted w (click "#inc")),
+      then "it is refused" (\w -> refused w "the app is not running"),
+      when "it is asked for a dump" (\w -> W { answer = Some (answer (&w.app) (&dump ())), ...w }),
+      then "that is refused" (\w -> eq (w.answer.clone ()) (Some (Err ("the app is not running".to_string ())))),
+      when "it is stopped" (\w -> W { next = Some (stopped (w.app.clone ())), ...w }),
+      then "stopping is refused" (\w -> refused w "stop: the app is not running")
+    ]),
+  ]),
+  rule "acts" "acts change the app" ([
+    scenario "click" "a click on #inc counts one and marks the change" ([
+      having "a running app" running,
+      when "#inc is clicked" (\w -> acted w (click "#inc")),
+      then "the count is 1 and the change is fresh" (\w -> all ([eq ((next w).count) 1, eq ((next w).dirty_for) (Some 0)]))
+    ]),
+    scenario "escape" "Escape opens the panel" ([
+      having "a running app" running,
+      when "Escape is pressed" (\w -> acted w (key "Escape")),
+      then "the panel is open" (\w -> is_true ((next w).open))
+    ]),
+    scenario "other-key" "another key changes nothing" ([
+      having "a running app" running,
+      when "q is pressed" (\w -> acted w (key "q")),
+      then "the app is as it was" (\w -> eq (w.next.clone ()) (Some (Ok (w.app.clone ()))))
+    ]),
+    outline_named "refused" "acts the app cannot take are refused" ([
+      ("no-element", (click "#x", "no element #x")),
+      ("drag", (drag "#a" "#b", "the demo app cannot drag #a -> #b")),
+      ("not-set", (inject "{{\"other\":7}}", "an event without set")),
+      ("not-json", (inject "nope", "not an event: nope")),
+    ]) (\row -> [
+      having "a running app" running,
+      when "the act is taken" (move \w -> acted w (row.0.clone ())),
+      then "it is refused with the row's words" (move \w -> refused w row.1)
+    ]),
+    scenario "inject" "injected events set the count" ([
+      having "a running app" running,
+      when "set 7 is injected" (\w -> acted w (inject "{{\"set\":7}}")),
+      then "the count is 7" (\w -> eq ((next w).count) 7)
+    ]),
+  ]),
+  rule "cli" "the CLI answers --version, count, and usage" ([
+    scenario "version" "--version prints demo 1.0" ([
+      having "a running app" running,
+      when "--version is run" (\w -> acted w (run_cli (&["--version"]))),
+      then "it prints demo 1.0 and exits 0" (\w -> eq (((next w).output), ((next w).exit)) ("demo 1.0".to_string (), 0))
+    ]),
+    scenario "usage" "anything else is a usage error" ([
+      having "a running app" running,
+      when "what is run" (\w -> acted w (run_cli (&["what"]))),
+      then "it exits 2" (\w -> eq ((next w).exit) 2)
+    ]),
+    scenario "count-query" "the count query runs the CLI and answers its output" ([
+      having "a running app" running,
+      when "count is asked" (\w -> W { answer = Some (answer (&w.app) (&run_query (&["count"]))), ...w }),
+      then "it answers 0 and exit 0" (\w -> eq (w.answer.clone ().map (\r -> r.map (\a -> (a.text, a.exit)))) (Some (Ok (("0".to_string (), Some 0)))))
+    ]),
+    scenario "no-graph" "the demo has no graph" ([
+      having "a running app" running,
+      when "a graph is asked" (\w -> W { answer = Some (answer (&w.app) (&graph (&["x"]))), ...w }),
+      then "it is refused" (\w -> eq (w.answer.clone ()) (Some (Err ("the demo app has no graph".to_string ()))))
+    ]),
+  ]),
+  rule "time" "time saves a change and slides the panel" ([
+    scenario "save" "a change is saved after a second, not before" ([
+      having "a running app" running,
+      having "a click on #inc" (\w -> W { app = (apply (w.app.clone ()) (&click "#inc")).unwrap (), ...w }),
+      when "999 ms pass" (\w -> W { app = tick (w.app.clone ()) 999, ...w }),
+      then "it is not saved" (\w -> is_false w.app.saved),
+      when "1 ms more passes" (\w -> W { app = tick (w.app.clone ()) 1, ...w }),
+      then "it is saved and clean" (\w -> all ([is_true w.app.saved, eq w.app.dirty_for None]))
+    ]),
+    scenario "slide" "the panel slides in three frames, and stops at the end" ([
+      having "a running app" running,
+      when "99, 100 and 500 ms pass" (\w -> W { frames = ([99, 100, 500].iter ().map (\ms -> (frame (&tick (w.app.clone ()) (*ms))).to_string ())).collect (), ms = (tick (w.app.clone ()) 500).opened_for, ...w }),
+      then "the frames are 0, 0.5 and 1" (\w -> eq (w.frames.clone ()) (crate::model::strings (&["0", "0.5", "1"]))),
+      then "the slide's clock stops at its length" (\w -> eq w.ms SLIDE_MS)
+    ]),
+  ]),
+  rule "suite" "the demo suite" ([
+    scenario "sound" "the demo suite is sound, and its drivers run four at once" ([
+      when "the suite is checked" (\w -> W { lines = crate::suite::problems (&demo_suite ()), n = (drivers ()).inner.parallel (), ...w }),
+      then "nothing is wrong" (\w -> len (&w.lines) 0),
+      then "four at once" (\w -> eq w.n 4)
+    ]),
+  ]),
+])

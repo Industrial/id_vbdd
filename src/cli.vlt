@@ -27,37 +27,59 @@ import crate::runner::{ScenarioResult, run_with}
 import crate::suite::{Suite, plan, problems, scenario_ids}
 import crate::tree::outline
 
+-- | What `vbdd --help` prints: every command, flag and what it does.
 pub const USAGE : &str = "usage: vbdd run [--filter ID] [--mode headless|window] [--jobs N] [--junit PATH]\n       vbdd coverage [--mode headless|window] [--jobs N] [--junit PATH]\n       vbdd change new SLUG [--changes DIR]\n       vbdd change status\n       vbdd tree\n       vbdd convert FILE...\n       vbdd lint [--vlt-only] [--docs] [DIR]\n       vbdd mutants --run CMD [--sample N] [--seed S] [--cov JSON] [--include GLOB] [--min PCT]\n  run       every scenario (or those under --filter: a feature, feature/rule or one id), side by side;\n            expected-fail for the scenarios of changes not yet implemented; exits non-zero on any gap\n  coverage  the same run, reported as coverage of the interaction model; exits non-zero below 100%\n  change    new: changes/NNNN-SLUG.vlt, proposed; status: every change and where its scenarios stand\n  tree      the features, rules, scenarios and steps\n  convert   move each src/<m>.vlt's test blocks to spec/unit/<m>.vlt as raw scenarios and wire\n            module!(m) in src/lib.rs; exits 2, writing nothing, on what it cannot read\n  lint      the forbidden forms of test under DIR (default .), as path:line: rule: text; exits 1 on any\n  mutants   mutate covered lines (from id_vcov's --format json, default target/cov.json), run CMD with\n            sh -c for each (default 20, seed 0) and restore the source; exits 1 under --min PCT killed"
 
+-- | Where `run` and `coverage` write the JUnit file by default.
 pub const JUNIT : &str = "target/vbdd/junit.xml"
+-- | The directory of the change files by default.
 pub const CHANGES : &str = "changes"
 
+-- | The options of `run` and `coverage`.
 @derive Debug Clone PartialEq Eq
 pub data RunOptions
+  -- | `--filter`: a feature, feature/rule or one scenario id; empty: all.
   pub filter String
+  -- | `--mode`: headless or window.
   pub mode   Mode
+  -- | `--jobs`: how many scenarios at once; 0: what the driver factory allows.
   pub jobs   usize
+  -- | `--junit`: where the JUnit file goes.
   pub junit  String
 
+-- | A parsed command line.
 @derive Debug Clone PartialEq Eq
 pub data Command
+  -- | `--help`, or no command.
   = Help
+  -- | `vbdd run`.
   | Run RunOptions
+  -- | `vbdd coverage`.
   | Cover RunOptions
+  -- | `vbdd change new SLUG`: the changes directory and the slug.
   | ChangeNew String String
+  -- | `vbdd change status`.
   | ChangeStatus
+  -- | `vbdd tree`.
   | Tree
+  -- | `vbdd convert FILE...`.
   | Convert (Vec String)
+  -- | `vbdd lint [DIR]`: its options and the directory.
   | Lint LintOptions String
+  -- | `vbdd mutants`: its options.
   | Mutants MutantsOptions
 
--- What a command did: what to print, the files to write, and whether it passed.
+-- | What a command did: what to print, the files to write, and whether it passed.
 @derive Debug Clone PartialEq Eq
 pub data Done
+  -- | What to print.
   pub out    String
+  -- | The files to write: (path, text).
   pub writes (Vec (String, String))
+  -- | Whether the command passed.
   pub ok     bool
 
+-- | `run`'s options when none are given.
 pub defaults : RunOptions
 defaults = RunOptions {
   filter = String::new (),
@@ -71,7 +93,7 @@ value v flag =
   | v is Some s = Ok $ s.clone ()
   | _           = Err "{flag} needs a value"
 
--- The parsed command line (argv without the program name).
+-- | The parsed command line (argv without the program name).
 pub parse_args : &[String] -> Result Command String
 parse_args args =
   mut o = defaults ()
@@ -131,18 +153,23 @@ command words o changes lint m = rust
       _ => Err(format!("unknown command: {}", w.join(" "))),
   }
 
--- The whole tree's run: every scenario, the coverage, the report and the JUnit file.
+-- | The whole tree's run: every scenario, the coverage, the report and the JUnit file.
 @derive Debug Clone PartialEq
 pub data Run
+  -- | Problems with the suite as written.
   pub problems (Vec String)
+  -- | Every scenario's result.
   pub results  (Vec ScenarioResult)
+  -- | Whether the whole tree ran (no filter): only then does coverage count.
   pub whole    bool
 
+-- | The run of a suite, on the drivers of the environment.
 pub run_suite : Suite -> RunOptions -> Effect Run Never RunnerEnv
 run_suite s o =
   factory : Need Drivers = need ()
   factory.flat_map (move \f -> (run_on (Drivers::clone (&f)) s o).any_env ())
 
+-- | The run of a suite on these drivers.
 pub run_on : Drivers -> Suite -> RunOptions -> Effect Run Never
 run_on f s o =
   probs = problems (&s)
@@ -153,7 +180,7 @@ run_on f s o =
     whole,
   })
 
--- What a finished run prints and writes. `report` is the full report or the coverage alone.
+-- | What a finished run prints and writes. `report` is the full report or the coverage alone.
 pub finished : &Suite -> &RunOptions -> Run -> bool -> Done
 finished s o r full =
   cov = coverage (&s.model) (&r.results)
@@ -178,6 +205,7 @@ verdict gs =
   | gs.is_empty () = "ok\n".to_string ()
   | _              = "gaps: {gs.len ()}\n"
 
+-- | A command that only prints, and passed or not.
 pub done : &str -> bool -> Done
 done out ok = Done {
   out = out.to_string (),
@@ -185,7 +213,7 @@ done out ok = Done {
   ok,
 }
 
--- A command run. `names` are the file names in the changes directory (for `change new`).
+-- | A command run. `names` are the file names in the changes directory (for `change new`).
 pub execute : Suite -> Command -> Vec String -> Effect Done Never RunnerEnv
 execute s c names =
   | c is Command::Help            = succeed $ done (&"{USAGE}\n") true
@@ -204,12 +232,14 @@ execute s c names =
     (run_suite s (whole.clone ())).map (move \r -> finished (&kept) (&whole) r false)
   | _                             = succeed $ done "convert, lint and mutants work on the repo's files: live.vlt runs them\n" false
 
+-- | `change status`: the changes and where their scenarios stand; fails on a broken change.
 pub change_status : &Suite -> Done
 change_status s =
   probs = ((problems s).into_iter ().filter (\p -> p.starts_with "change")).collect () : Vec String
   listed = (probs.iter ().map (\p -> "problem: {p}\n")).collect () : String
   done (&"{status_report (&s.changes) (&scenario_ids s)}{listed}") (probs.is_empty ())
 
+-- | `change new`: the next change file in this directory, proposed.
 pub change_new : &str -> &str -> &[String] -> Done
 change_new dir slug names =
   id = next_id names slug
@@ -219,111 +249,3 @@ change_new dir slug names =
     writes = [(path, template (&id) slug)].to_vec (),
     ok = true,
   }
-
-@cfg test
-import id_effect::{Exit, run_test}
-@cfg test
-import crate::driver::runner_env
-
-@cfg test
-args : &[&str] -> Vec String
-args xs = crate::model::strings xs
-
-@cfg test
-done_of : Exit Done Never -> Done
-done_of exit = rust
-  match exit {
-      Exit::Success(d) => d,
-      Exit::Failure(c) => panic!("the command failed: {c:?}"),
-  }
-
-@cfg test
-exec : Suite -> &[&str] -> Done
-exec s words =
-  c = (parse_args (&args words)).unwrap ()
-  done_of $ run_test $ (execute s c (Vec::new ())).provide_all (runner_env $ crate::demo::drivers ())
-
-test "the commands parse"
-  assert! \-> parse_args (&args (&[])) == Ok Command::Help
-  assert! \-> parse_args (&args (&["--help"])) == Ok Command::Help
-  assert! \-> parse_args (&args (&["run", "-h"])) == Ok Command::Help
-  assert! \-> parse_args (&args (&["run"])) == Ok (Command::Run (defaults ()))
-  assert! \-> parse_args (&args (&["coverage"])) == Ok (Command::Cover (defaults ()))
-  assert! \-> parse_args (&args (&["tree"])) == Ok Command::Tree
-  assert! \-> parse_args (&args (&["change", "status"])) == Ok Command::ChangeStatus
-  assert! \-> parse_args (&args (&["change", "new", "reset", "--changes", "spec/changes"])) == Ok (Command::ChangeNew ("spec/changes".to_string ()) ("reset".to_string ()))
-  assert! \-> parse_args (&args (&["change", "new", "x"])) == Ok (Command::ChangeNew ("changes".to_string ()) ("x".to_string ()))
-
-test "run options parse"
-  o = RunOptions {
-    filter = "a/b".to_string (),
-    mode = Mode::Window,
-    jobs = 3,
-    junit = "out.xml".to_string (),
-  }
-  assert! \-> parse_args (&args (&["run", "--filter", "a/b", "--mode", "window", "--jobs", "3", "--junit", "out.xml"])) == Ok (Command::Run o)
-
-test "bad command lines are refused"
-  assert! \-> parse_args (&args (&["run", "--mode", "tty"])) == Err ("--mode tty: headless or window".to_string ())
-  assert! \-> parse_args (&args (&["run", "--jobs", "many"])) == Err ("--jobs many: not a number".to_string ())
-  assert! \-> parse_args (&args (&["run", "--filter"])) == Err ("--filter needs a value".to_string ())
-  assert! \-> parse_args (&args (&["run", "--fast"])) == Err ("unknown option --fast".to_string ())
-  assert! \-> parse_args (&args (&["walk"])) == Err ("unknown command: walk".to_string ())
-  assert! \-> parse_args (&args (&["change", "new", "Bad Slug"])) == Err ("change new Bad Slug: a slug is lowercase letters, digits and dashes".to_string ())
-
-test "help and tree print, and pass"
-  h = exec (crate::demo::demo_suite ()) (&["help"])
-  assert! \-> h.ok && h.out.starts_with "usage: vbdd run"
-  t = exec (crate::demo::demo_suite ()) (&["tree"])
-  assert! \-> t.ok && t.out.starts_with "counter  The counter\n"
-  assert! \-> t.writes.is_empty ()
-
-test "run: every demo scenario is fine, and its coverage is whole"
-  d = exec (crate::demo::demo_suite ()) (&["run", "--junit", "j.xml"])
-  assert! \-> d.out.contains "XFAIL  counter/cap/nine"
-  assert! \-> d.out.contains "10 scenarios: 9 passed, 0 failed, 1 expected-fail, 0 unexpected pass\n"
-  assert! \-> d.writes.len () == 1
-  assert! \-> d.writes[0].0 == "j.xml"
-  assert! \-> d.writes[0].1.contains "<testsuite name=\"scenarios\" tests=\"10\" failures=\"0\" skipped=\"1\""
-  assert! \-> d.ok
-  assert! \-> d.out.ends_with "ok\n"
-
-test "a filtered run does not count coverage"
-  d = exec (crate::demo::demo_suite ()) (&["run", "--filter", "panel"])
-  assert! \-> d.ok
-  assert! \-> d.out.contains "coverage: not counted (a filtered run)\n"
-
-test "coverage: the model's coverage, and the gaps"
-  d = exec (crate::demo::demo_suite ()) (&["coverage", "--jobs", "2"])
-  assert! \-> d.ok
-  assert! \-> d.out.starts_with "coverage: 11/11  100.0%\n"
-  s = crate::demo::demo_suite ()
-  more = Suite {
-    model = crate::model::model_of $ [s.model.entries.clone (), [crate::model::timer "idle" "src/demo.vlt:tick"].to_vec ()].concat (),
-    ...s
-  }
-  g = exec more (&["coverage", "--filter", "panel"])
-  assert! \-> !g.ok
-  assert! \-> g.out.contains "coverage: 11/12  91.6%\n"
-  assert! \-> g.out.ends_with "gaps: 1\nnot covered: timer idle\n"
-
-test "change status lists the changes, and fails on a broken one"
-  d = exec (crate::demo::demo_suite ()) (&["change", "status"])
-  assert! \-> d.ok
-  assert! \-> d.out.starts_with "0001-counter  implemented  The counter\n"
-  s = crate::demo::demo_suite ()
-  broken = Suite {
-    changes = [crate::change::adds (crate::change::proposed "0003-x" "X" "w") (&["no/such/one"])].to_vec (),
-    ...s
-  }
-  b = exec broken (&["change", "status"])
-  assert! \-> !b.ok
-  assert! \-> b.out.ends_with "problem: change 0003-x: names the scenario no/such/one, which does not exist\n"
-
-test "change new writes the next change file"
-  d = change_new "changes" "reset" (&args (&["0001-a.vlt", "0002-b.vlt"]))
-  assert! \-> d.ok
-  assert! \-> d.writes[0].0 == "changes/0003-reset.vlt"
-  assert! \-> d.writes[0].1.contains "proposed \"0003-reset\""
-  e = exec (crate::demo::demo_suite ()) (&["change", "new", "first"])
-  assert! \-> e.writes[0].0 == "changes/0001-first.vlt"

@@ -8,7 +8,40 @@ trees against that model, and records new work as **change files**. `vbdd` runs 
 on a Driver the app provides, judges each against its change's status, reports per scenario, measures
 **coverage of the model**, writes JUnit XML, and exits non-zero on any gap.
 
-## Concepts
+## Install
+
+```sh
+cargo install id_vbdd                       # the bare `vbdd` (the demo suite) and the tools
+nix run github:Industrial/id_vbdd -- --help  # the same, from the flake
+```
+
+An app depends on the crate (see [Library](#library)); its own `vbdd` is one line of Rust.
+
+## Usage
+
+### CLI
+
+```
+vbdd run [--filter ID] [--mode headless|window] [--jobs N] [--junit PATH]
+vbdd coverage [--mode headless|window] [--jobs N] [--junit PATH]
+vbdd change new SLUG [--changes DIR]
+vbdd change status
+vbdd tree
+vbdd convert FILE...
+vbdd lint [--vlt-only] [--docs] [DIR]
+vbdd mutants --run CMD [--sample N] [--seed S] [--cov JSON] [--include GLOB] [--min PCT]
+```
+
+The runner commands are described under [The runner](#the-runner), the tools under
+[The tools](#the-tools-convert-lint-mutants). `vbdd --help` prints the same; a scenario in
+`spec/unit/cli.vlt` checks that every flag it names is in this README.
+
+### Library
+
+The sections below: the concepts, the Driver capability an app implements, the runner, using it
+from an app, and the unit layer.
+
+### Concepts
 
 - **Interaction model** (`spec/model.vlt`): one entry per way in. Kinds: `handler` (click, key, wheel,
   drag, drop, input), `event` (a graph event or API request), `timer`, `animation`, `cli`. Each entry has
@@ -30,7 +63,7 @@ on a Driver the app provides, judges each against its change's status, reports p
   A target is covered when a scenario that **passed** names it (`when` for entries, `then_frame` for
   keyframes). Expected failures cover nothing. The bar is 100%.
 
-## The Driver capability
+### The Driver capability
 
 What a test can do to an app; each app implements it (`src/driver.vlt`):
 
@@ -59,15 +92,7 @@ the `--test-driver` newline-delimited JSON protocol (commands out, `{"ok":…}` 
 app whose Driver talks to a `--test-driver` process. `src/demo.vlt` is a complete small example: an
 in-memory app, its driver and factory, its model, tree and changes.
 
-## The runner and the CLI
-
-```
-vbdd run [--filter ID] [--mode headless|window] [--jobs N] [--junit PATH]
-vbdd coverage [--mode headless|window] [--jobs N] [--junit PATH]
-vbdd change new SLUG [--changes DIR]
-vbdd change status
-vbdd tree
-```
+### The runner
 
 - `run`: every scenario (or those under `--filter`: a feature, `feature/rule`, or one id), side by side
   (`--jobs`, else the factory's `parallel`), each on its own driver: start on its fixture, the steps in
@@ -77,7 +102,8 @@ vbdd tree
   lacks, a keyframe that is not the animation's, a change naming a missing scenario), a failure, an
   unexpected pass, or (on a whole run) an uncovered target.
 - `coverage`: the same run, reported as the model's coverage per kind and the targets not covered.
-- `change new SLUG`: writes `changes/NNNN-SLUG.vlt` (one past the highest number), proposed.
+- `change new SLUG`: writes `changes/NNNN-SLUG.vlt` (one past the highest number; `--changes DIR` for
+  another directory), proposed.
 - `change status`: every change, and where each scenario it names stands.
 - `tree`: the features, rules, scenarios and steps.
 
@@ -90,14 +116,14 @@ fn main() -> std::process::ExitCode {
 }
 ```
 
-## Using it from an app
+### Using it from an app
 
 ```toml
 [dependencies]
-id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.1.0" }
+id_vbdd = "0.4"
 ```
 
-id_vbdd pins `id_effect = "=0.13.0"`; an app that patches id_effect to a git revision
+id_vbdd pins `id_effect = "=0.14.0"`; an app that patches id_effect to a git revision
 (`[patch.crates-io]`) gets id_vbdd on the same revision, so the types unify.
 
 Write the model, the tree and the changes as Voltaic values and compile them with the app's other
@@ -121,7 +147,7 @@ features =
 `id_vbdd::model::lint model found_ids` compares the model with the ids a source scan found, for the app's
 own lint (missing and stale entries).
 
-## The unit layer
+### The unit layer
 
 `id_vbdd::unit` (feature `unit`, std only, no id_effect) runs scenarios **inside** the crate under test,
 from `cargo test`, over a typed world. A src module `m`'s scenarios live in `spec/unit/m.vlt`; the
@@ -132,10 +158,10 @@ app's `build.rs` compiles that directory with its **own** Voltaic (any version) 
 ```toml
 [dependencies]
 # The module! macro only: no dependencies, no build script work.
-id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.3.0", default-features = false }
+id_vbdd = { version = "0.4", default-features = false }
 
 [dev-dependencies]
-id_vbdd = { git = "https://github.com/Industrial/id_vbdd", tag = "v0.3.0", default-features = false, features = ["unit"] }
+id_vbdd = { version = "0.4", default-features = false, features = ["unit"] }
 ```
 
 ```rust
@@ -197,9 +223,13 @@ suite = feature "parse" "Numbers from text" ([
   `VBDD_JUNIT=<dir>` writes `<dir>/<feature>.xml`.
 - **Coverage** is `cargo llvm-cov` over these tests, as for any test; the scenarios are what covers `src/`.
 
-The layer's own scenarios are `spec/unit/unit.vlt`, run through `module!` like an app's.
+id_vbdd tests itself this way: every module with behaviour has its `spec/unit/<m>.vlt`, run through
+`module!` like an app's, and there is no `test` block in the tree (`vbdd lint --docs` passes on it, in
+`check` and CI). The one exception is `tests/negative.rs`, the negative control for `check` itself: a
+`check` that never failed would pass every scenario, so a plain libtest test shows that a failing suite
+fails it. `vbdd lint` allows that file only in the crate that defines `module!`.
 
-## The tools: convert, lint, mutants
+### The tools: convert, lint, mutants
 
 ```
 vbdd convert src/<m>.vlt…
@@ -222,8 +252,9 @@ vbdd mutants --run CMD [--cov target/cov.json] [--include GLOB] [--sample 20] [-
   having/when/then), `no-when` / `no-then` (a scenario or outline in `suite` that never acts or
   never checks), `dead-spec` (a `spec/unit/<m>.vlt` no `module!(m)` wires). `--vlt-only` leaves
   `.rs` files alone; `--docs` also asks for a `-- |` doc comment on every `pub` or `export` line of
-  product `.vlt` (not `spec/`, `changes/`, `tests/`), `undocumented`, and finds `<!-- fill -->`
-  left in Markdown, `doc-fill`.
+  product `.vlt` (not `spec/`, `changes/`, `tests/`), `undocumented`, and finds a template's fill
+  marker (an HTML comment holding the word `fill`) left in Markdown, `doc-fill`. id_vbdd's own
+  `tests/negative.rs` is the one `rust-test` it lets off (see the unit layer).
 - `mutants` reads id_vcov's `--format json` report, makes every mutation of every covered `.vlt`
   line (`==`/`!=`, `<`/`<=`, `>`/`>=` and back, `&&`/`||`, `true`/`false`, `+`/`-`; the first use in
   code, not in strings or comments or `"""` blocks), draws `--sample` of them with SplitMix64 from
@@ -239,6 +270,31 @@ vbdd mutants --run CMD [--cov target/cov.json] [--include GLOB] [--sample 20] [-
 (`fixtures/e2e.sh`): the converted spec builds and passes, a mutant of a checked line is killed and
 one behind a vacuous `then` survives, and an interrupted run leaves the source as it was.
 
+## Configuration
+
+- **Features:** `e2e` (default; the BDD tree, the runner and the tools, on id_effect), `unit` (default;
+  the unit layer, std only), none (the `module!` macro only).
+- **Environment** (unit layer): `VBDD_SCENARIO=<glob>` runs only the scenario ids it selects;
+  `VBDD_JUNIT=<dir>` writes `<dir>/<feature>.xml`.
+- **Driver factory:** `parallel` (how many scenarios at once, overridden by `--jobs`) and `patience`
+  (ms a failing `then` is asked again).
+- **Files:** `changes/` (the change files, `--changes DIR` for `change new`), `target/vbdd/junit.xml`
+  (the JUnit file, `--junit PATH`), `coverage.toml` (`min`, the coverage gate's minimum).
+
+## Examples
+
+```sh
+vbdd run                                   # the demo suite: 9 passed, 1 expected-fail, coverage 100%
+vbdd run --filter counter/inc --jobs 1     # one rule, one at a time
+vbdd change new reset-counter              # changes/0003-reset-counter.vlt, proposed
+vbdd convert src/parse.vlt                 # parse's test blocks to spec/unit/parse.vlt as raw scenarios
+vbdd lint --docs .                         # every forbidden form of test, and missing docs
+vbdd mutants --run 'cargo test -q' --cov target/cov.json --sample 20 --seed 14 --min 90
+```
+
+An app's suite and driver, end to end, are in `src/demo.vlt`; a spec of the unit layer in
+`spec/unit/parse.vlt` form is above, and id_vbdd's own `spec/unit/*.vlt` are more.
+
 ## Unit coverage
 
 `devenv shell -- coverage` runs the tests under cargo-llvm-cov with its default filename filter off,
@@ -246,17 +302,22 @@ because Voltaic's generated Rust lives in the target directory, and hands the lc
 [id_vcov](https://github.com/Industrial/id_vcov), shared with the other id_v repositories. id_vcov puts
 each generated line back on its `.vlt` line through Voltaic's source map, leaves test code out, counts a
 `.vlt` line only when every generated line behind it ran, and fails under `min` in `coverage.toml`
-(**95%**; nothing can be excluded). The table is shown in CI's job summary. It is 98.9% (882 of 891
-lines); what is left is `main.rs`, the lines that read the process's own arguments, and
-`runner::steps_on`, which nothing calls yet.
+(**98%**; it may only rise, and nothing can be excluded). The table is shown in CI's job summary. It is
+98.9% (1546 of 1563 lines), all of it from the scenarios (and `tests/negative.rs`); what is left is
+`main.rs`, the lines that read the process's own arguments, `runner::steps_on`, which nothing calls
+yet, and a few refusals in `convert`.
 
 ## Development
 
 ```sh
-devenv shell -- check       # fmt, clippy -D warnings, tests, cargo package
+devenv shell -- check       # fmt, clippy -D warnings (missing_docs too), tests, vbdd lint --docs, cargo package
+devenv shell -- coverage    # cargo llvm-cov, then id_vcov check against coverage.toml
+devenv shell -- tools-e2e   # convert, lint and mutants on fixtures/crate
 devenv shell -- check-nix   # alejandra, nix flake check
-devenv test                 # both: the CI gate
+devenv test                 # check and check-nix: the CI gate
 ```
+
+## Releases
 
 Releases are tags `vX.Y.Z`, cut by equilibrium's release pull request; `publish.yml` makes the GitHub
 Release with the binary, .crate, SBOM and provenance, and publishes to crates.io.

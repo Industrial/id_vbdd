@@ -133,10 +133,23 @@ suite = feature "lint" "The forbidden forms of test, found" ([
       ("raw-word", ("spec/unit/calc.vlt", "draw \"x\"\n")),
       ("helper-scenario", ("spec/unit/calc.vlt", "-- outside the suite\ninner : Suite W\ninner = feature \"i\" \"I\" ([scenario \"x\" \"y\" ([then \"t\" (\\w -> Ok ())])])\n")),
       ("tested", ("src/calc.vlt", "-- | Tested.\npub tested : bool\ntested = true\n")),
+      ("change-file", ("changes/0001-x.vlt", "-- a change file is no unit spec\n")),
+      ("spec-subdir", ("spec/unit/sub/m.vlt", "-- nested: no module of its own\n")),
+      ("spec-in-word", ("spec/aspec/unit/m.vlt", "-- aspec/unit is not spec/unit\n")),
     ]) (\row -> [
       having "a clean crate with the row's file" (move \w -> with_file (W { files = clean (), ...w }) row.0 row.1),
       when "it is linted" linted,
       then "nothing is found" (\w -> eq (shown w) (Vec::new ()))
+    ]),
+    scenario "negative-control" "id_vbdd's negative control is let off, in the crate that defines module! only" ([
+      having "a crate whose lib.rs defines module!, with tests/negative.rs" (\w -> W { files = files (&[("src/lib.rs", "#[macro_export]\nmacro_rules! module {{\n    () => {{}};\n}}\n"), ("tests/negative.rs", "#[test]\nfn check_fails() {{}}\n")]), ...w }),
+      when "it is linted" linted,
+      then "nothing is found" (\w -> eq (shown w) (Vec::new ()))
+    ]),
+    scenario "negative-elsewhere" "a tests/negative.rs anywhere else is a Rust test like any other" ([
+      having "a crate that uses module!, with tests/negative.rs and app/tests/negative.rs" (\w -> W { files = files (&[("src/lib.rs", "id_vbdd::module!(pub calc);\n"), ("tests/negative.rs", "#[test]\nfn t() {{}}\n"), ("app/tests/negative.rs", "#[test]\nfn t() {{}}\n"), ("xtests/negative.rs", "#[test]\nfn t() {{}}\n")]), ...w }),
+      when "it is linted" linted,
+      then "each is found" (\w -> eq (shown w) (words (&["app/tests/negative.rs:1: rust-test: #[test]", "tests/negative.rs:1: rust-test: #[test]", "xtests/negative.rs:1: rust-test: #[test]"])))
     ]),
     scenario "vlt-only" "--vlt-only leaves Rust tests alone, not Voltaic ones" ([
       having "a Rust test and a Voltaic test, with --vlt-only" (\w -> W { files = files (&[("tests/a.rs", "#[test]\nfn t() {{}}\n"), ("src/a.vlt", "test \"x\"\n  assert! \\-> true\n")]), options = LintOptions { vlt_only = true, docs = false }, ...w }),

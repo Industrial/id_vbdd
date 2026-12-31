@@ -16,6 +16,7 @@ include = [
   "src/**",
   "spec/**",
   "fixtures/**",
+  "tests/**",
   "build.rs",
   "Cargo.toml",
   "Cargo.lock",

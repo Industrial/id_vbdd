@@ -17,9 +17,9 @@ import crate::scan::{blocks, names_used, triple_inner}
 -- | (lib.rs), and how many tests moved.
 @derive Debug Clone PartialEq Eq
 pub data Converted
-  -- | src/<m>.vlt without its tests and test-only items.
+  -- | `src/<m>.vlt` without its tests and test-only items.
   pub src String
-  -- | spec/unit/<m>.vlt: the raw scenarios.
+  -- | `spec/unit/<m>.vlt`: the raw scenarios.
   pub spec String
   -- | The crate root with `module!` wiring m.
   pub lib String
@@ -33,8 +33,8 @@ data Part
   | Test String
   | Helper
 
--- | Converts module `m`: `src` is src/<m>.vlt, `lib` the crate root that declares m, and
--- | `spec_exists` says whether spec/unit/<m>.vlt is there. `Ok None`: nothing to move.
+-- | Converts module `m`: `src` is `src/<m>.vlt`, `lib` the crate root that declares m, and
+-- | `spec_exists` says whether `spec/unit/<m>.vlt` is there. `Ok None`: nothing to move.
 -- | `Err`: refused, with why; nothing is to be written.
 pub convert : &str -> &str -> &str -> bool -> Result (Option Converted) String
 convert m src lib spec_exists =

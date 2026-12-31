@@ -12,14 +12,19 @@ import crate::model::{KINDS, Kind, Model, kind_name}
 import crate::runner::{Outcome, ScenarioResult}
 import crate::tree::{Hit, Keyframe}
 
--- One thing the model says must be exercised.
+-- | One thing the model says must be exercised.
 @derive Debug Clone PartialEq Eq PartialOrd Ord
 pub data Target
+  -- | The entry's id.
   pub entry String
+  -- | The entry's kind.
   pub kind  Kind
+  -- | The app state it must be exercised in, for an entry with states.
   pub state (Option String)
+  -- | The keyframe that must be asserted, for an animation.
   pub frame (Option String)
 
+-- | Every target of the model: each entry without states, each (entry, state) pair, each keyframe.
 pub targets : &Model -> Vec Target
 targets m = (m.entries.iter ().flat_map entry_targets).collect ()
 
@@ -42,7 +47,7 @@ entry_targets e =
   | states.is_empty () = [[plain].to_vec (), frames].concat ()
   | _                  = [states, frames].concat ()
 
--- How a target reads in a report: `handler card.stop.arm@running`, `animation card.open keyframe 0.5`.
+-- | How a target reads in a report: `handler card.stop.arm@running`, `animation card.open keyframe 0.5`.
 pub target_line : &Target -> String
 target_line t =
   k = kind_name t.kind
@@ -50,19 +55,29 @@ target_line t =
   | t.state.as_ref () is Some s = "{k} {t.entry}@{s}"
   | _                           = "{k} {t.entry}"
 
+-- | How much of one kind is covered.
 @derive Debug Clone PartialEq Eq
 pub data KindCount
+  -- | The kind.
   pub kind    Kind
+  -- | Its targets covered.
   pub covered usize
+  -- | Its targets.
   pub total   usize
 
+-- | The model's coverage: the totals, the gaps, and the counts per kind.
 @derive Debug Clone PartialEq Eq
 pub data Coverage
+  -- | Targets covered.
   pub covered usize
+  -- | Targets in all.
   pub total   usize
+  -- | The targets no passing scenario covers.
   pub gaps    (Vec Target)
+  -- | The counts of each kind that has targets, in `KINDS` order.
   pub kinds   (Vec KindCount)
 
+-- | What the passing scenarios of these results cover of the model.
 pub coverage : &Model -> &[ScenarioResult] -> Coverage
 coverage m results =
   passed = (results.iter ().filter (\r -> r.outcome == Outcome::Passed)).collect () : Vec (&ScenarioResult)
@@ -99,93 +114,19 @@ count_kind k all gaps =
     total,
   }
 
--- Whether nothing is left uncovered.
+-- | Whether nothing is left uncovered.
 pub complete : &Coverage -> bool
 complete c = c.gaps.is_empty ()
 
--- `covered/total` as a percentage with one decimal, rounded down (so 99.95% is not 100.0%).
+-- | `covered/total` as a percentage with one decimal, rounded down (so 99.95% is not 100.0%).
 pub percent : usize -> usize -> String
 percent covered total =
   | (covered * 1000).checked_div total is Some tenths = "{tenths / 10}.{tenths % 10}%"
   | _                                                 = "100.0%".to_string ()
 
+-- | The coverage as `vbdd coverage` prints it: the total, each kind, then each gap.
 pub coverage_report : &Coverage -> String
 coverage_report c =
   kinds = (c.kinds.iter ().map (\k -> "  {kind_name k.kind | <10} {k.covered}/{k.total}  {percent k.covered k.total}\n")).collect () : String
   gaps = (c.gaps.iter ().map (\t -> "  not covered: {target_line t}\n")).collect () : String
   "coverage: {c.covered}/{c.total}  {percent c.covered c.total}\n{kinds}{gaps}"
-
-@cfg test
-import crate::model::{animation, cli, handler, in_states, model_of}
-@cfg test
-import crate::tree::{hit, hit_in}
-
-@cfg test
-result : Outcome -> Vec Hit -> Vec Keyframe -> ScenarioResult
-result outcome hits frames = ScenarioResult {
-  id = "f/r/s".to_string (),
-  feature = "f".to_string (),
-  rule = "r".to_string (),
-  title = "S".to_string (),
-  outcome,
-  millis = 0,
-  hits,
-  frames,
-}
-
-@cfg test
-frame : &str -> &str -> Keyframe
-frame e f = Keyframe {
-  entry = e.to_string (),
-  frame = f.to_string (),
-}
-
-@cfg test
-model : Model
-model =
-  toggle = in_states (handler "p.toggle" "s") (&["open", "closed"])
-  model_of $ [handler "c.inc" "s", toggle, animation "p.slide" "s" (&["0", "1"]), cli "cli.x" "s"].to_vec ()
-
-test "targets: plain entries, each state, each keyframe"
-  lines = ((targets (&model ())).iter ().map target_line).collect () : Vec String
-  assert! \-> lines == (["handler c.inc", "handler p.toggle@open", "handler p.toggle@closed", "animation p.slide", "animation p.slide keyframe 0", "animation p.slide keyframe 1", "cli cli.x"].map (\s -> s.to_string ())).to_vec ()
-
-test "only passing scenarios cover"
-  passed = result Outcome::Passed ([hit "c.inc", hit_in "p.toggle" "open", hit "p.slide"].to_vec ()) ([frame "p.slide" "0"].to_vec ())
-  xfail = result (Outcome::ExpectedFail ("c".to_string ()) ("x".to_string ())) ([hit "cli.x"].to_vec ()) ([frame "p.slide" "1"].to_vec ())
-  c = coverage (&model ()) (&[passed, xfail])
-  assert! \-> (c.covered, c.total) == (4, 7)
-  assert! \-> !complete (&c)
-  gaps = (c.gaps.iter ().map target_line).collect () : Vec String
-  assert! \-> gaps == (["handler p.toggle@closed", "animation p.slide keyframe 1", "cli cli.x"].map (\s -> s.to_string ())).to_vec ()
-  assert! \-> c.kinds == [KindCount {
-    kind = Kind::Handler,
-    covered = 2,
-    total = 3,
-  }, KindCount {
-    kind = Kind::Animation,
-    covered = 2,
-    total = 3,
-  }, KindCount {
-    kind = Kind::Cli,
-    covered = 0,
-    total = 1,
-  }].to_vec ()
-
-test "everything covered is complete"
-  all = result Outcome::Passed ([hit "c.inc", hit_in "p.toggle" "open", hit_in "p.toggle" "closed", hit "p.slide", hit "cli.x"].to_vec ()) ([frame "p.slide" "0", frame "p.slide" "1"].to_vec ())
-  c = coverage (&model ()) (&[all])
-  assert! \-> complete (&c)
-  assert! \-> coverage_report (&c) == "coverage: 7/7  100.0%\n  handler    3/3  100.0%\n  animation  3/3  100.0%\n  cli        1/1  100.0%\n"
-
-test "percentages round down to a tenth"
-  assert! \-> percent 0 0 == "100.0%"
-  assert! \-> percent 1 3 == "33.3%"
-  assert! \-> percent 1999 2000 == "99.9%"
-  assert! \-> percent 2 2 == "100.0%"
-
-test "the report lists what is not covered"
-  c = coverage (&model ()) (&Vec::new ())
-  r = coverage_report (&c)
-  assert! \-> r.starts_with "coverage: 0/7  0.0%\n"
-  assert! \-> r.contains "  not covered: handler p.toggle@closed\n"

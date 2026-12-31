@@ -4,8 +4,10 @@
 //! `include!`s and the `module!` macro are the only Rust in the library.
 //!
 //! - feature `e2e` (default): the BDD tree for apps driven from outside, on id_effect.
-//! - feature `unit` (default): the in-process unit layer, [`unit`], std only.
+//! - feature `unit` (default): the in-process unit layer, [`unit`](mod@unit), std only.
 //! - no features: only [`module!`], what an app's `lib.rs` needs outside its tests.
+
+#![warn(missing_docs)]
 
 /// A src module with its unit spec: `id_vbdd::module!(pub cli);` is
 ///
@@ -90,73 +92,87 @@ module! {
 }
 
 #[cfg(feature = "e2e")]
-pub mod model {
-    include!(concat!(env!("OUT_DIR"), "/model.rs"));
+module! {
+    /// The interaction model: every way into an app, one entry each.
+    pub model
 }
 
 #[cfg(feature = "e2e")]
-pub mod tree {
-    include!(concat!(env!("OUT_DIR"), "/tree.rs"));
+module! {
+    /// The e2e tree: Feature, Rule, Scenario and typed steps (acts, queries, expectations).
+    pub tree
 }
 
 #[cfg(feature = "e2e")]
-pub mod change {
-    include!(concat!(env!("OUT_DIR"), "/change.rs"));
+module! {
+    /// Change files: `changes/NNNN-slug.vlt`, and the expected-fail scenarios of pending ones.
+    pub change
 }
 
 #[cfg(feature = "e2e")]
-pub mod driver {
-    include!(concat!(env!("OUT_DIR"), "/driver.rs"));
+module! {
+    /// The Driver capability: what a test can do to an app, and the checks of its answers.
+    pub driver
 }
 
 #[cfg(feature = "e2e")]
-pub mod protocol {
-    include!(concat!(env!("OUT_DIR"), "/protocol.rs"));
+module! {
+    /// The `--test-driver` protocol: newline-delimited JSON commands and answers.
+    pub protocol
 }
 
 #[cfg(feature = "e2e")]
-pub mod suite {
-    include!(concat!(env!("OUT_DIR"), "/suite.rs"));
+module! {
+    /// A suite: an app's model, tree and changes, checked against each other and planned.
+    pub suite
 }
 
 #[cfg(feature = "e2e")]
-pub mod runner {
-    include!(concat!(env!("OUT_DIR"), "/runner.rs"));
+module! {
+    /// The runner: each planned scenario on a fresh driver, side by side, judged against its change.
+    pub runner
 }
 
 #[cfg(feature = "e2e")]
-pub mod demo {
-    include!(concat!(env!("OUT_DIR"), "/demo.rs"));
+module! {
+    /// A tiny app, its in-memory Driver and its suite: the reference for an app's own.
+    pub demo
 }
 
 #[cfg(feature = "e2e")]
-pub mod coverage {
-    include!(concat!(env!("OUT_DIR"), "/coverage.rs"));
+module! {
+    /// e2e coverage of the interaction model: targets, gaps, counts per kind.
+    pub coverage
 }
 
 #[cfg(feature = "e2e")]
-pub mod report {
-    include!(concat!(env!("OUT_DIR"), "/report.rs"));
+module! {
+    /// What a run says: a line per scenario, the summary, the gaps, the JUnit file.
+    pub report
 }
 
 #[cfg(feature = "e2e")]
-pub mod cli {
-    include!(concat!(env!("OUT_DIR"), "/cli.rs"));
+module! {
+    /// The command line: parsed, and each command decided without touching a disk.
+    pub cli
 }
 
 #[cfg(feature = "e2e")]
-pub mod live {
-    include!(concat!(env!("OUT_DIR"), "/live.rs"));
+module! {
+    /// The program edge: arguments in, files written, the report out, the exit code.
+    pub live
 }
 
 #[cfg(feature = "e2e")]
+/// The capabilities the tools' effects go through: the workspace `vbdd mutants` changes.
 pub mod ports {
     include!(concat!(env!("OUT_DIR"), "/ports.rs"));
 }
 
 #[cfg(feature = "e2e")]
-pub mod scan {
-    include!(concat!(env!("OUT_DIR"), "/scan.rs"));
+module! {
+    /// Reading Voltaic text: strings, comments, `"""` blocks and argument ends, for the tools.
+    pub scan
 }
 
 #[cfg(feature = "e2e")]

@@ -1,0 +1,83 @@
+-- The interaction model's scenarios: the constructors set kinds, states, keyframes, hooks and
+-- descriptions; entries are found by id; duplicates are named once; the model's lint names the
+-- ids the code has and the model misses, and the stale ones.
+
+import super::{Entry, KINDS, Kind, Lint, Model, animation, cli, described, duplicate_ids, event, find, handler, hooked, in_states, kind_name, lint, lint_clean, lint_report, model_of, strings, timer}
+
+-- | What a model scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub entries (Vec Entry)
+  pub found (Option Entry)
+  pub names (Vec String)
+  pub lint (Option Lint)
+
+-- A model of each kind: a handler in two states, a timer, an animation, an event and a command.
+sample : Model
+sample =
+  click = in_states (handler "a.click" "src/a.vlt:on_click") (&["open", "closed"])
+  open  = animation "a.open" "src/a.vlt:open" (&["0", "1"])
+  model_of (Vec::from ([click, timer "t.tick" "src/t.vlt:tick", open, event "g.ev" "src/g.vlt:on", cli "cli.run" "src/cli.vlt:run"]))
+
+with_sample : W -> W
+with_sample w = W { entries = sample ().entries, ...w }
+
+model : &W -> Model
+model w = model_of (w.entries.clone ())
+
+linted : W -> &[&str] -> W
+linted w ids = W { lint = Some (lint (&model (&w)) (&strings ids)), ...w }
+
+-- | The interaction model's scenarios.
+pub suite : Suite W
+suite = feature "model" "The interaction model" ([
+  rule "entries" "the constructors and lookups" ([
+    scenario "constructors" "the constructors set the kind, states and keyframes" ([
+      when "the sample model is built" with_sample,
+      then "each entry has its kind" (\w -> eq ((w.entries.iter ().map (\e -> e.kind)).collect () : Vec Kind) (Vec::from ([Kind::Handler, Kind::Timer, Kind::Animation, Kind::Event, Kind::Cli]))),
+      then "the handler has its states and the animation its keyframes" (\w -> all ([eq (w.entries[0].states.clone ()) (strings (&["open", "closed"])), eq (w.entries[2].keyframes.clone ()) (strings (&["0", "1"]))]))
+    ]),
+    scenario "kind-names" "kinds have their model names" ([
+      when "every kind is named" (\w -> W { names = (KINDS.iter ().map (\k -> (kind_name (*k)).to_string ())).collect (), ...w }),
+      then "the names are the model's" (\w -> eq (w.names.clone ()) (strings (&["handler", "event", "timer", "animation", "cli"])))
+    ]),
+    outline "find" "find looks an entry up by id" ([
+      ("t.tick", Some Kind::Timer),
+      ("nope", None),
+    ]) (\row -> [
+      having "the sample model" with_sample,
+      when "the id is looked up" (move \w -> W { found = find (&model (&w)) row.0, ...w }),
+      then "the row's kind is found, or nothing" (move \w -> eq (w.found.as_ref ().map (\e -> e.kind)) row.1)
+    ]),
+    scenario "hooked" "an entry carries its lint hook and a line on what it does" ([
+      when "a handler is hooked and described, and a timer is not" (\w -> W { entries = Vec::from ([described (hooked (handler "card.stop" "src/card.vlt:view") "onclick ~ stop") "Stops the session", timer "t" "s"]), ...w }),
+      then "the handler has both, the timer no hook" (\w -> all ([eq (w.entries[0].hook.as_str ()) "onclick ~ stop", eq (w.entries[0].what.as_str ()) "Stops the session", is_true (w.entries[1].hook.is_empty ())]))
+    ]),
+  ]),
+  rule "duplicates" "duplicate ids are reported once each" ([
+    scenario "thrice" "an id three times is named once" ([
+      having "x three times and y once" (\w -> W { entries = Vec::from ([timer "x" "s", timer "x" "s", timer "x" "s", timer "y" "s"]), ...w }),
+      when "duplicates are looked for" (\w -> W { names = duplicate_ids (&model (&w)), ...w }),
+      then "only x" (\w -> eq (w.names.clone ()) (strings (&["x"])))
+    ]),
+    scenario "none" "a model of distinct ids has none" ([
+      having "the sample model" with_sample,
+      when "duplicates are looked for" (\w -> W { names = duplicate_ids (&model (&w)), ...w }),
+      then "none" (\w -> len (&w.names) 0)
+    ]),
+  ]),
+  rule "lint" "the model checked against the ids the code has" ([
+    scenario "missing-stale" "the lint names missing and stale ids" ([
+      having "the sample model" with_sample,
+      when "the code has cli.new, not cli.run" (\w -> linted w (&["a.click", "t.tick", "a.open", "g.ev", "cli.new"])),
+      then "cli.new is missing and cli.run stale" (\w -> eq (w.lint.clone ()) (Some (Lint { missing = strings (&["cli.new"]), stale = strings (&["cli.run"]) }))),
+      then "it is not clean" (\w -> is_false (w.lint.as_ref ().is_some_and lint_clean)),
+      then "the report says both" (\w -> eq (w.lint.as_ref ().map lint_report) (Some ("missing from the model: cli.new\nstale in the model (not in the code): cli.run\n".to_string ())))
+    ]),
+    scenario "clean" "a model that matches the code is clean" ([
+      having "the sample model" with_sample,
+      when "the code has exactly its ids" (\w -> linted w (&["a.click", "t.tick", "a.open", "g.ev", "cli.run"])),
+      then "it is clean, and the report empty" (\w -> all ([is_true (w.lint.as_ref ().is_some_and lint_clean), eq (w.lint.as_ref ().map lint_report) (Some (String::new ()))]))
+    ]),
+  ]),
+])

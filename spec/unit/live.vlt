@@ -1,0 +1,111 @@
+-- The program edge's scenarios, on a scratch directory: names in a directory, writes that make
+-- their directories (and say what they cannot write), delivering a finished command, the
+-- errors' words, and the program end to end with its exit codes.
+
+import std::process::ExitCode
+import id_effect::{Cause, Exit}
+import super::{VbddError, deliver, main_args, names_in, program, write_all}
+import crate::cli::Done
+import crate::driver::runner_env
+
+-- | What a program-edge scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub dir String
+  pub names (Vec String)
+  pub written (Vec (Result () String))
+  pub text String
+  pub exits (Vec String)
+  pub codes (Vec ExitCode)
+
+-- A fresh scratch directory for one scenario (nothing in it yet).
+scratch : W -> &str -> W
+scratch w name =
+  dir = std::env::temp_dir ().join "id_vbdd-test-{std::process::id ()}-{name}"
+  _gone = std::fs::remove_dir_all (&dir)
+  W { dir = dir.to_string_lossy ().into_owned (), ...w }
+
+strings : &[&str] -> Vec String
+strings xs = crate::model::strings xs
+
+read_back : &str -> String
+read_back path = (std::fs::read_to_string path).unwrap_or_default ()
+
+-- How an effect of the program ended, in a word.
+ended : Exit () VbddError -> String
+ended exit = rust
+  match exit {
+      Exit::Success(_) => "ok",
+      Exit::Failure(Cause::Fail(VbddError::Gaps)) => "gaps",
+      Exit::Failure(Cause::Fail(VbddError::Io(_))) => "io",
+      Exit::Failure(Cause::Fail(VbddError::Usage(_))) => "usage",
+      Exit::Failure(_) => "defect",
+  }
+  .to_string()
+
+delivered : Done -> String
+delivered d = ended ((deliver d).block_on ())
+
+done_writing : Vec (String, String) -> Done
+done_writing writes = Done { out = String::new (), writes, ok = true }
+
+-- The program on the demo suite with these words: how it ended.
+programmed : Vec String -> String
+programmed words = ended (((program (crate::demo::demo_suite ()) words).provide_all (runner_env $ crate::demo::drivers ())).block_on ())
+
+-- The bare `vbdd` on the demo suite with these words: its exit code.
+exit_code : Vec String -> ExitCode
+exit_code words = main_args (crate::demo::demo_suite ()) (crate::demo::drivers ()) words
+
+-- A scratch directory with b.vlt and a.vlt written in it.
+with_two : W -> W
+with_two w =
+  s = scratch w "names"
+  W { written = Vec::from ([write_all (&[("{s.dir}/b.vlt", "x".to_string ()), ("{s.dir}/a.vlt", "y".to_string ())])]), ...s }
+
+debug_of : VbddError -> String
+debug_of e = "{e | ?}"
+
+-- | The program edge's scenarios.
+pub suite : Suite W
+suite = feature "live" "The program edge" ([
+  rule "files" "names and writes on the disk" ([
+    scenario "names" "names in a directory, sorted; none for a missing one" ([
+      having "a scratch directory with b.vlt and a.vlt" with_two,
+      when "its names and a missing directory's are listed" (\w -> W { names = [names_in (&w.dir), names_in (&"{w.dir}/nope")].concat (), ...w }),
+      then "a.vlt and b.vlt, nothing for the missing one" (\w -> eq (w.names.clone ()) (strings (&["a.vlt", "b.vlt"])))
+    ]),
+    scenario "write" "writing makes the directories, and reports what it cannot write" ([
+      having "a scratch directory" (\w -> scratch w "write"),
+      when "a file is written deep down, then under that file, then over its directory" (\w -> W { written = Vec::from ([write_all (&[("{w.dir}/deep/er/f.xml", "<x/>".to_string ())]), write_all (&[("{w.dir}/deep/er/f.xml/g", String::new ())]), write_all (&[("{w.dir}/deep", String::new ())])]), text = read_back (&"{w.dir}/deep/er/f.xml"), ...w }),
+      then "the first is written, with its directories" (\w -> all ([eq (w.written[0].clone ()) (Ok ()), eq (w.text.as_str ()) "<x/>"])),
+      then "the other two say they cannot" (\w -> all ([err (&w.written[1]), err (&w.written[2])]))
+    ]),
+  ]),
+  rule "deliver" "delivering a finished command" ([
+    scenario "outcomes" "written and ok, a gap, or a write that failed" ([
+      having "a scratch directory" (\w -> scratch w "deliver"),
+      when "a passing command, a failing one and one whose write fails are delivered" (\w -> W { exits = Vec::from ([delivered (done_writing (Vec::from ([("{w.dir}/j.xml", "<x/>".to_string ())]))), delivered (crate::cli::done "" false), delivered (done_writing (Vec::from ([("{w.dir}/j.xml/k", String::new ())])))]), ...w }),
+      then "ok, a gap, and an I/O error" (\w -> eq (w.exits.clone ()) (strings (&["ok", "gaps", "io"])))
+    ]),
+    scenario "errors" "errors read as what went wrong" ([
+      when "each error is shown" (\w -> W { exits = Vec::from ([(VbddError::Usage ("unknown command: x".to_string ())).to_string (), debug_of (VbddError::Io ("disk".to_string ())), VbddError::Gaps.to_string ()]), ...w }),
+      then "a usage error adds the usage" (\w -> is_true (w.exits[0].starts_with "unknown command: x\nusage: vbdd run")),
+      then "Debug reads as Display, and a gap says so" (\w -> all ([eq (w.exits[1].as_str ()) "disk", eq (w.exits[2].as_str ()) "the run has gaps"]))
+    ]),
+  ]),
+  rule "program" "the program end to end" ([
+    scenario "runs" "a usage error, and a run that writes its JUnit file" ([
+      having "a scratch directory" (\w -> scratch w "program"),
+      when "the program runs an unknown command, then a run with --junit" (\w -> W { exits = Vec::from ([programmed (strings (&["walk"])), programmed (Vec::from (["run".to_string (), "--junit".to_string (), "{w.dir}/j.xml"]))]), text = read_back (&"{w.dir}/j.xml"), ...w }),
+      then "a usage error, then ok" (\w -> eq (w.exits.clone ()) (strings (&["usage", "ok"]))),
+      then "the JUnit file is written" (\w -> contains (&w.text) "<testsuites name=\"vbdd\">")
+    ]),
+    scenario "exit-codes" "the exit codes: success, failure, and a change file in a nested directory" ([
+      having "a scratch directory" (\w -> scratch w "exits"),
+      when "tree, an unknown command and change new into a nested directory run" (\w -> W { codes = Vec::from ([exit_code (strings (&["tree"])), exit_code (strings (&["walk"])), exit_code (Vec::from (["change".to_string (), "new".to_string (), "x".to_string (), "--changes".to_string (), "{w.dir}/changes"]))]), names = names_in (&"{w.dir}/changes"), ...w }),
+      then "success, failure, success" (\w -> eq (w.codes.clone ()) (Vec::from ([ExitCode::SUCCESS, ExitCode::FAILURE, ExitCode::SUCCESS]))),
+      then "the change file is there" (\w -> eq (w.names.clone ()) (strings (&["0001-x.vlt"])))
+    ]),
+  ]),
+])

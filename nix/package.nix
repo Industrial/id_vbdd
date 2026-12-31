@@ -13,11 +13,12 @@ in
     inherit (manifest) version;
     src = lib.fileset.toSource {
       root = ../.;
-      fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../build.rs ../src ../spec ../fixtures];
+      fileset = lib.fileset.unions [../Cargo.toml ../Cargo.lock ../build.rs ../src ../spec ../fixtures ../tests ../README.md];
     };
     cargoLock.lockFile = ../Cargo.lock;
-    # The tests are the Voltaic `test` blocks: the runner against the demo app's
-    # in-memory driver, and the live edge against a temporary directory.
+    # The tests are the scenarios of spec/unit/ (one libtest test per module: the runner
+    # against the demo app's in-memory driver, the live edge against a temporary directory,
+    # the --help flags against README.md) and tests/negative.rs, the control for `check`.
     doCheck = true;
     meta = {
       inherit (manifest) description;

@@ -14,8 +14,8 @@ import serde_json::{Value, json}
 import crate::driver::{Node, Rect}
 import crate::tree::Action
 
--- The command line for an act, or None for the acts the protocol does not
--- carry (a CLI call, an injected event, a drop: the app's Driver does those its own way).
+-- | The command line for an act, or None for the acts the protocol does not
+-- | carry (a CLI call, an injected event, a drop: the app's Driver does those its own way).
 pub command_of : &Action -> Option String
 command_of a = rust
   let v = match a {
@@ -30,13 +30,15 @@ command_of a = rust
   };
   Some(v.to_string())
 
+-- | The command line that advances the app's clock by `ms` milliseconds.
 pub advance_command : u64 -> String
 advance_command ms = rust
   json!({"advance": {"ms": ms}}).to_string()
 
+-- | The command line that asks for a dump of the app's nodes.
 pub const DUMP_COMMAND : &str = "{{\"dump\":{{}}}}"
 
--- One answer line: its JSON when `ok`, else the app's error.
+-- | One answer line: its JSON when `ok`, else the app's error.
 pub answer_of : &str -> Result Value String
 answer_of line =
   parsed = (serde_json::from_str line) : Result Value serde_json::Error
@@ -49,15 +51,15 @@ ok_or_error v =
   | v.get "error" is Some e                = Err $ ((e.as_str ()).map (\s -> s.to_string ())).unwrap_or (e.to_string ())
   | _                                      = Err "an answer without ok: {v}"
 
--- The nodes of a dump answer (`{"ok":true,"nodes":[...]}`, or a bare list).
+-- | The nodes of a dump answer (`{"ok":true,"nodes":[...]}`, or a bare list).
 pub nodes_of : &Value -> Result (Vec Node) String
 nodes_of v =
   list = (v.get "nodes").unwrap_or v
   | list.as_array () is Some items = Ok $ (items.iter ().map node_of).collect ()
   | _                              = Err "a dump without nodes: {v}"
 
--- One node. `classes` may be a list or a space-separated string; `anim`
--- becomes the attribute `data-anim`, and an `attrs` object adds the rest.
+-- | One node. `classes` may be a list or a space-separated string; `anim`
+-- | becomes the attribute `data-anim`, and an `attrs` object adds the rest.
 pub node_of : &Value -> Node
 node_of v = rust
   let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -90,58 +92,3 @@ node_of v = rust
       visible: v.get("visible").and_then(Value::as_bool).unwrap_or(true),
       attrs,
   }
-
-@cfg test
-import crate::tree::{advance, click, drag, drop_on, inject, key_with, run_cli, snapshot, type_text, wheel}
-
-test "acts become protocol commands"
-  assert! \-> command_of (&click "#a") == Some ("{{\"click\":{{\"mods\":[],\"sel\":\"#a\"}}}}".to_string ())
-  assert! \-> command_of (&key_with "s" (&["ctrl"])) == Some ("{{\"key\":{{\"key\":\"s\",\"mods\":[\"ctrl\"]}}}}".to_string ())
-  assert! \-> command_of (&type_text "hi") == Some ("{{\"type\":{{\"text\":\"hi\"}}}}".to_string ())
-  assert! \-> command_of (&wheel "#c" (-1) false) == Some ("{{\"wheel\":{{\"ctrl\":false,\"dy\":-1,\"sel\":\"#c\"}}}}".to_string ())
-  assert! \-> command_of (&drag "#a" "#b") == Some ("{{\"drag\":{{\"from\":\"#a\",\"to\":\"#b\"}}}}".to_string ())
-  assert! \-> command_of (&advance 16) == Some ("{{\"advance\":{{\"ms\":16}}}}".to_string ())
-  assert! \-> command_of (&snapshot "/x.png") == Some ("{{\"snapshot\":{{\"path\":\"/x.png\"}}}}".to_string ())
-
-test "acts the protocol does not carry have no command"
-  assert! \-> command_of (&run_cli (&["ls"])) == None
-  assert! \-> command_of (&inject "[1]") == None
-  assert! \-> command_of (&drop_on "#a" "/f") == None
-
-test "the dump command"
-  assert! \-> DUMP_COMMAND == "{{\"dump\":{{}}}}"
-
-test "answers are ok, errors, or broken"
-  assert! \-> (answer_of "{{\"ok\":true,\"now\":16}}").is_ok ()
-  assert! \-> answer_of "{{\"ok\":false,\"error\":\"no such element: #x\"}}" == Err ("no such element: #x".to_string ())
-  assert! \-> answer_of "{{\"ok\":false,\"error\":7}}" == Err ("7".to_string ())
-  assert! \-> answer_of "{{\"now\":1}}" == Err ("an answer without ok: {{\"now\":1}}".to_string ())
-  assert! \-> (answer_of "nope").is_err ()
-
-test "a dump answer's nodes"
-  line = "{{\"ok\":true,\"now\":0,\"nodes\":[{{\"id\":\"stop\",\"tag\":\"button\",\"classes\":[\"btn\",\"red\"],\"text\":\"Stop\",\"box\":[1,2,3,4],\"visible\":true,\"anim\":\"card-open:0.5\"}},{{\"id\":\"x\",\"classes\":\"a b\",\"visible\":false,\"attrs\":{{\"data-k\":\"v\",\"n\":1}}}}]}}"
-  v = (answer_of line).unwrap ()
-  nodes = (nodes_of (&v)).unwrap ()
-  assert! \-> nodes.len () == 2
-  assert! \-> nodes[0].id == "stop"
-  assert! \-> nodes[0].tag == "button"
-  assert! \-> nodes[0].classes == ["btn".to_string (), "red".to_string ()].to_vec ()
-  assert! \-> nodes[0].rect == Rect {
-    x = 1.0,
-    y = 2.0,
-    w = 3.0,
-    h = 4.0,
-  }
-  assert! \-> nodes[0].attrs == [("data-anim".to_string (), "card-open:0.5".to_string ())].to_vec ()
-  assert! \-> nodes[1].classes == ["a".to_string (), "b".to_string ()].to_vec ()
-  assert! \-> !nodes[1].visible
-  assert! \-> nodes[1].attrs == [("data-k".to_string (), "v".to_string ()), ("n".to_string (), "1".to_string ())].to_vec ()
-
-test "a bare list is a dump, anything else is not"
-  v = (serde_json::from_str "[{{\"id\":\"a\"}}]").unwrap () : Value
-  nodes = (nodes_of (&v)).unwrap ()
-  assert! \-> nodes[0].id == "a"
-  assert! \-> nodes[0].visible
-  assert! \-> nodes[0].classes.is_empty ()
-  bad = (serde_json::from_str "{{\"ok\":true}}").unwrap () : Value
-  assert! \-> (nodes_of (&bad)).is_err ()

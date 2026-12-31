@@ -17,106 +17,127 @@
 --     ].to_vec (),
 --   ].to_vec ()
 
--- What a test does to the app. The selectors are `#id`, `.class` and `tag`.
+-- | What a test does to the app. The selectors are `#id`, `.class` and `tag`.
 @derive Debug Clone PartialEq
 pub data Action
+  -- | A click on the element the selector matches.
   = Click String
-  -- A key by name (`Escape`, `a`, `Enter`) and its modifiers (`ctrl`, `shift`, `alt`, `meta`).
+  -- | A key by name (`Escape`, `a`, `Enter`) and its modifiers (`ctrl`, `shift`, `alt`, `meta`).
   | Key String (Vec String)
+  -- | Text typed into the focused element.
   | Type String
-  -- A wheel turn over an element: lines (negative is up) and whether ctrl was held.
+  -- | A wheel turn over an element: lines (negative is up) and whether ctrl was held.
   | Wheel String i64 bool
+  -- | A drag from one element to another.
   | Drag String String
-  -- A drop of a payload (a path, text) onto an element.
+  -- | A drop of a payload (a path, text) onto an element.
   | Drop String String
-  -- The app's CLI, with these arguments.
+  -- | The app's CLI, with these arguments.
   | Cli (Vec String)
-  -- A graph event or API request, as JSON, injected into the app.
+  -- | A graph event or API request, as JSON, injected into the app.
   | Inject String
-  -- The injected clock moved on by this many milliseconds.
+  -- | The injected clock moved on by this many milliseconds.
   | Advance u64
-  -- The app's pixels written to this path.
+  -- | The app's pixels written to this path.
   | Snapshot String
 
--- What a test asks the app.
+-- | What a test asks the app.
 @derive Debug Clone PartialEq Eq
 pub data Query
-  -- The document: every node, with its id, classes, text, box and visibility.
+  -- | The document: every node, with its id, classes, text, box and visibility.
   = Dump
-  -- The output of the last CLI call.
+  -- | The output of the last CLI call.
   | Output
-  -- The app's CLI run with these arguments, and its output.
+  -- | The app's CLI run with these arguments, and its output.
   | Run (Vec String)
-  -- Graph facts, by the app's own query words.
+  -- | Graph facts, by the app's own query words.
   | Graph (Vec String)
 
--- What a `then` expects of the answer.
+-- | What a `then` expects of the answer.
 @derive Debug Clone PartialEq
 pub data Expect
-  -- The answer's text contains this.
+  -- | The answer's text contains this.
   = Contains String
-  -- The answer's text does not contain this.
+  -- | The answer's text does not contain this.
   | Lacks String
-  -- The answer's text is exactly this (surrounding whitespace aside).
+  -- | The answer's text is exactly this (surrounding whitespace aside).
   | Equals String
-  -- A node matches the selector.
+  -- | A node matches the selector.
   | Exists String
-  -- No node matches the selector.
+  -- | No node matches the selector.
   | Missing String
-  -- A node matching the selector is visible.
+  -- | A node matching the selector is visible.
   | Visible String
-  -- Every node matching the selector is hidden (or none matches).
+  -- | Every node matching the selector is hidden (or none matches).
   | Hidden String
-  -- The first node matching the selector has exactly this text.
+  -- | The first node matching the selector has exactly this text.
   | Text String String
-  -- The first node matching the selector has this attribute with this value.
+  -- | The first node matching the selector has this attribute with this value.
   | Attr String String String
-  -- This many nodes match the selector.
+  -- | This many nodes match the selector.
   | Count String usize
-  -- The last CLI call exited with this code.
+  -- | The last CLI call exited with this code.
   | Exit i32
 
--- A model entry a `when` exercises, in an app state (None: the entry has no states).
+-- | A model entry a `when` exercises, in an app state (None: the entry has no states).
 @derive Debug Clone PartialEq Eq PartialOrd Ord Hash
 pub data Hit
+  -- | The model entry's id.
   pub id    String
+  -- | The app state it is exercised in.
   pub state (Option String)
 
--- An animation keyframe a `then` asserts.
+-- | An animation keyframe a `then` asserts.
 @derive Debug Clone PartialEq Eq PartialOrd Ord Hash
 pub data Keyframe
+  -- | The animation's entry id.
   pub entry String
+  -- | The keyframe.
   pub frame String
 
+-- | One step of a scenario: a fixture, a setup act, an act on the model, or a check.
 @derive Debug Clone PartialEq
 pub data Step
-  -- The fixture the app starts from (a scenario names at most one; none: "default").
+  -- | The fixture the app starts from (a scenario names at most one; none: "default").
   = Given String
-  -- An act that sets the scene; it exercises no model entry.
+  -- | An act that sets the scene; it exercises no model entry.
   | Setup Action
-  -- An act, and the model entries it exercises.
+  -- | An act, and the model entries it exercises.
   | When (Vec Hit) Action
-  -- A query, what its answer must satisfy, and the keyframe that asserts (if any).
+  -- | A query, what its answer must satisfy, and the keyframe that asserts (if any).
   | Then Query Expect (Option Keyframe)
 
+-- | A scenario: its slug, its title and its steps.
 @derive Debug Clone PartialEq
 pub data Scenario
+  -- | The slug, the last part of the scenario's id.
   pub slug  String
+  -- | One line on what it shows.
   pub title String
+  -- | Its steps, in order.
   pub steps (Vec Step)
 
+-- | A rule: the scenarios that illustrate one behaviour.
 @derive Debug Clone PartialEq
 pub data Rule
+  -- | The slug, the middle part of the scenario ids.
   pub slug      String
+  -- | The behaviour, in one line.
   pub title     String
+  -- | Its scenarios.
   pub scenarios (Vec Scenario)
 
+-- | A feature: the rules of one part of the app.
 @derive Debug Clone PartialEq
 pub data Feature
+  -- | The slug, the first part of the scenario ids.
   pub slug  String
+  -- | The part of the app, in one line.
   pub title String
+  -- | Its rules.
   pub rules (Vec Rule)
 
+-- | A feature of these rules.
 pub feature : &str -> &str -> Vec Rule -> Feature
 feature slug title rules = Feature {
   slug = slug.to_string (),
@@ -124,6 +145,7 @@ feature slug title rules = Feature {
   rules,
 }
 
+-- | A rule of these scenarios.
 pub rule : &str -> &str -> Vec Scenario -> Rule
 rule slug title scenarios = Rule {
   slug = slug.to_string (),
@@ -131,6 +153,7 @@ rule slug title scenarios = Rule {
   scenarios,
 }
 
+-- | A scenario of these steps.
 pub scenario : &str -> &str -> Vec Step -> Scenario
 scenario slug title steps = Scenario {
   slug = slug.to_string (),
@@ -140,40 +163,45 @@ scenario slug title steps = Scenario {
 
 -- Steps.
 
+-- | The fixture the app starts from.
 pub given_fixture : &str -> Step
 given_fixture fixture = Step::Given $ fixture.to_string ()
 
+-- | An act that sets the scene; it exercises no model entry.
 pub given_act : Action -> Step
 given_act a = Step::Setup a
 
--- An act that exercises one entry (which has no states).
+-- | An act that exercises one entry (which has no states).
 pub when : &str -> Action -> Step
 when id a = Step::When ([hit id].to_vec ()) a
 
--- An act that exercises one entry in one of its states.
+-- | An act that exercises one entry in one of its states.
 pub when_in : &str -> &str -> Action -> Step
 when_in id state a = Step::When ([hit_in id state].to_vec ()) a
 
--- An act that exercises several entries at once.
+-- | An act that exercises several entries at once.
 pub when_all : Vec Hit -> Action -> Step
 when_all hits a = Step::When hits a
 
+-- | An entry without states, as a `when` names it.
 pub hit : &str -> Hit
 hit id = Hit {
   id = id.to_string (),
   state = None,
 }
 
+-- | An entry in one of its states.
 pub hit_in : &str -> &str -> Hit
 hit_in id state = Hit {
   id = id.to_string (),
   state = Some $ state.to_string (),
 }
 
+-- | A check: the query, and what its answer must satisfy.
 pub then : Query -> Expect -> Step
 then q e = Step::Then q e None
 
--- A check that asserts an animation's keyframe.
+-- | A check that asserts an animation's keyframe.
 pub then_frame : &str -> &str -> Query -> Expect -> Step
 then_frame entry frame q e = Step::Then q e $ Some (Keyframe {
   entry = entry.to_string (),
@@ -182,97 +210,127 @@ then_frame entry frame q e = Step::Then q e $ Some (Keyframe {
 
 -- Actions.
 
+-- | A click on the selector's element.
 pub click : &str -> Action
 click sel = Action::Click $ sel.to_string ()
 
+-- | A key, with no modifiers.
 pub key : &str -> Action
 key k = Action::Key (k.to_string ()) (Vec::new ())
 
+-- | A key with modifiers (`ctrl`, `shift`, `alt`, `meta`).
 pub key_with : &str -> &[&str] -> Action
 key_with k mods = Action::Key (k.to_string ()) (crate::model::strings mods)
 
+-- | Text typed into the focused element.
 pub type_text : &str -> Action
 type_text t = Action::Type $ t.to_string ()
 
+-- | A wheel turn over an element: lines (negative is up) and whether ctrl was held.
 pub wheel : &str -> i64 -> bool -> Action
 wheel sel dy ctrl = Action::Wheel (sel.to_string ()) dy ctrl
 
+-- | A drag from one element to another.
 pub drag : &str -> &str -> Action
 drag from to = Action::Drag (from.to_string ()) (to.to_string ())
 
+-- | A drop of a payload (a path, text) onto an element.
 pub drop_on : &str -> &str -> Action
 drop_on sel payload = Action::Drop (sel.to_string ()) (payload.to_string ())
 
+-- | The app's CLI, with these arguments.
 pub run_cli : &[&str] -> Action
 run_cli args = Action::Cli $ crate::model::strings args
 
+-- | A graph event or API request, as JSON, injected into the app.
 pub inject : &str -> Action
 inject json = Action::Inject $ json.to_string ()
 
+-- | The injected clock moved on by this many milliseconds.
 pub advance : u64 -> Action
 advance ms = Action::Advance ms
 
+-- | The app's pixels written to this path.
 pub snapshot : &str -> Action
 snapshot path = Action::Snapshot $ path.to_string ()
 
 -- Queries.
 
+-- | The document: every node.
 pub dump : Query
 dump = Query::Dump
 
+-- | The output of the last CLI call.
 pub output : Query
 output = Query::Output
 
+-- | The app's CLI run with these arguments, and its output.
 pub run_query : &[&str] -> Query
 run_query args = Query::Run $ crate::model::strings args
 
+-- | Graph facts, by the app's own query words.
 pub graph : &[&str] -> Query
 graph words = Query::Graph $ crate::model::strings words
 
 -- Expectations.
 
+-- | The answer's text contains this.
 pub contains : &str -> Expect
 contains s = Expect::Contains $ s.to_string ()
 
+-- | The answer's text does not contain this.
 pub lacks : &str -> Expect
 lacks s = Expect::Lacks $ s.to_string ()
 
+-- | The answer's text is exactly this.
 pub equals : &str -> Expect
 equals s = Expect::Equals $ s.to_string ()
 
+-- | A node matches the selector.
 pub exists : &str -> Expect
 exists sel = Expect::Exists $ sel.to_string ()
 
+-- | No node matches the selector.
 pub missing : &str -> Expect
 missing sel = Expect::Missing $ sel.to_string ()
 
+-- | A node matching the selector is visible.
 pub visible : &str -> Expect
 visible sel = Expect::Visible $ sel.to_string ()
 
+-- | Every node matching the selector is hidden (or none matches).
 pub hidden : &str -> Expect
 hidden sel = Expect::Hidden $ sel.to_string ()
 
+-- | The first node matching the selector has exactly this text.
 pub text : &str -> &str -> Expect
 text sel t = Expect::Text (sel.to_string ()) (t.to_string ())
 
+-- | The first node matching the selector has this attribute with this value.
 pub attr : &str -> &str -> &str -> Expect
 attr sel name value = Expect::Attr (sel.to_string ()) (name.to_string ()) (value.to_string ())
 
+-- | This many nodes match the selector.
 pub count : &str -> usize -> Expect
 count sel n = Expect::Count (sel.to_string ()) n
 
+-- | The last CLI call exited with this code.
 pub exit_code : i32 -> Expect
 exit_code c = Expect::Exit c
 
--- A scenario placed in the tree: its id and where it sits.
+-- | A scenario placed in the tree: its id and where it sits.
 @derive Debug Clone PartialEq
 pub data Placed
+  -- | The id, `feature/rule/slug`.
   pub id       String
+  -- | The feature's slug.
   pub feature  String
+  -- | The rule's slug.
   pub rule     String
+  -- | The scenario.
   pub scenario Scenario
 
--- Every scenario of the tree, in tree order, with its id `feature/rule/slug`.
+-- | Every scenario of the tree, in tree order, with its id `feature/rule/slug`.
 pub flatten : &[Feature] -> Vec Placed
 flatten features =
   mut out = Vec::new () : Vec Placed
@@ -293,7 +351,7 @@ flatten features =
         })
   out
 
--- The fixture a scenario starts from: its `given`, else "default".
+-- | The fixture a scenario starts from: its `given`, else "default".
 pub fixture_of : &Scenario -> String
 fixture_of s = ((s.steps.iter ().find_map (\st -> given_name st)).unwrap_or "default").to_string ()
 
@@ -302,14 +360,14 @@ given_name st =
   | st is Step::Given name = Some $ name.as_str ()
   | _                      = None
 
--- Whether a scenario id is selected by a filter: the whole id, or a prefix
--- ending at a `/` (a feature, or a feature and a rule). The empty filter selects all.
+-- | Whether a scenario id is selected by a filter: the whole id, or a prefix
+-- | ending at a `/` (a feature, or a feature and a rule). The empty filter selects all.
 pub selected : &str -> &str -> bool
 selected filter id =
   | filter.is_empty () || id == filter = true
   | _                  = id.starts_with (&"{filter}/")
 
--- The model entries a scenario's `when`s exercise.
+-- | The model entries a scenario's `when`s exercise.
 pub hits_of : &Scenario -> Vec Hit
 hits_of s =
   mut out = Vec::new () : Vec Hit
@@ -319,7 +377,7 @@ hits_of s =
     | st is Step::When hits _ = out.extend (hits.iter ().cloned ())
   out
 
--- The keyframes a scenario's `then`s assert.
+-- | The keyframes a scenario's `then`s assert.
 pub frames_of : &Scenario -> Vec Keyframe
 frames_of s =
   mut out = Vec::new () : Vec Keyframe
@@ -329,7 +387,7 @@ frames_of s =
     | st is Step::Then _ _ k = out.extend (k.iter ().cloned ())
   out
 
--- The tree as an outline: features, rules and scenarios, one per line.
+-- | The tree as an outline: features, rules and scenarios, one per line.
 pub outline : &[Feature] -> String
 outline features =
   mut out = String::new ()
@@ -351,7 +409,7 @@ outline features =
           out.push_str (&"      {step_line step}\n")
   out
 
--- One step, as the outline and the reports show it.
+-- | One step, as the outline and the reports show it.
 pub step_line : &Step -> String
 step_line st =
   | st is Step::Given f         = "given {f}"
@@ -374,6 +432,7 @@ spaced xs = xs.join " "
 plus : &[String] -> String
 plus xs = xs.join "+"
 
+-- | An act, as the outline and the reports show it.
 pub action_line : &Action -> String
 action_line a =
   | a is Action::Click s        = "click {s}"
@@ -391,6 +450,7 @@ action_line a =
   | a is Action::Advance ms     = "advance {ms}ms"
   | a is Action::Snapshot p     = "snapshot {p}"
 
+-- | A query, as the outline and the reports show it.
 pub query_line : &Query -> String
 query_line q =
   | q is Query::Dump       = "dump".to_string ()
@@ -398,6 +458,7 @@ query_line q =
   | q is Query::Run args   = "run {spaced args}"
   | q is Query::Graph args = "graph {spaced args}"
 
+-- | An expectation, as the outline and the reports show it.
 pub expect_line : &Expect -> String
 expect_line e =
   | e is Expect::Contains s   = "contains {s | ?}"
@@ -412,72 +473,3 @@ expect_line e =
   | e is Expect::Count s n    = "{n} x {s}"
   | e is Expect::Exit c       = "exit {c}"
 
-@cfg test
-sample : Vec Feature
-sample =
-  steps = [given_fixture "empty", when "c.inc" (click "#inc"), when_in "p.toggle" "closed" (key "Escape"), then dump (text "#count" "1")].to_vec ()
-  second = [then_frame "p.open" "0.5" dump (attr "#panel" "data-anim" "open:0.5")].to_vec ()
-  rules = [rule "inc" "Clicking adds one" ([scenario "once" "One click" steps, scenario "frame" "Halfway" second].to_vec ())].to_vec ()
-  [feature "counter" "The counter" rules, feature "empty" "Nothing yet" (Vec::new ())].to_vec ()
-
-test "flatten gives every scenario its feature/rule/slug id, in order"
-  placed = flatten (&sample ())
-  ids = (placed.iter ().map (\p -> p.id.clone ())).collect () : Vec String
-  assert! \-> ids == ["counter/inc/once".to_string (), "counter/inc/frame".to_string ()].to_vec ()
-  assert! \-> placed[0].feature == "counter"
-  assert! \-> placed[0].rule == "inc"
-
-test "a scenario's fixture is its given, else default"
-  placed = flatten (&sample ())
-  assert! \-> fixture_of (&placed[0].scenario) == "empty"
-  assert! \-> fixture_of (&placed[1].scenario) == "default"
-
-test "filters select whole ids and slash-ended prefixes"
-  assert! \-> selected "" "a/b/c"
-  assert! \-> selected "a" "a/b/c"
-  assert! \-> selected "a/b" "a/b/c"
-  assert! \-> selected "a/b/c" "a/b/c"
-  assert! \-> !selected "a/b/cd" "a/b/c"
-  assert! \-> !selected "a/" "a/b/c" || selected "a/" "a/b/c"
-  assert! \-> !selected "ab" "abc/d/e"
-
-test "hits and frames are collected from the steps"
-  placed = flatten (&sample ())
-  assert! \-> hits_of (&placed[0].scenario) == [hit "c.inc", hit_in "p.toggle" "closed"].to_vec ()
-  assert! \-> (frames_of (&placed[0].scenario)).is_empty ()
-  assert! \-> frames_of (&placed[1].scenario) == [Keyframe {
-    entry = "p.open".to_string (),
-    frame = "0.5".to_string (),
-  }].to_vec ()
-
-test "the outline shows features, rules, scenarios and steps"
-  expected = "counter  The counter\n  inc  Clicking adds one\n    once  One click\n      given empty\n      when click #inc  [c.inc]\n      when key Escape  [p.toggle@closed]\n      then dump: #count has text \"1\"\n    frame  Halfway\n      then dump: #panel has data-anim=\"open:0.5\"  [p.open@0.5]\nempty  Nothing yet\n"
-  assert! \-> outline (&sample ()) == expected
-
-test "every action has a line"
-  assert! \-> action_line (&key_with "s" (&["ctrl", "shift"])) == "key ctrl+shift+s"
-  assert! \-> action_line (&type_text "hi") == "type \"hi\""
-  assert! \-> action_line (&wheel "#c" (-1) true) == "ctrl+wheel #c -1"
-  assert! \-> action_line (&wheel "#c" 2 false) == "wheel #c 2"
-  assert! \-> action_line (&drag "#a" "#b") == "drag #a -> #b"
-  assert! \-> action_line (&drop_on "#a" "/x") == "drop \"/x\" on #a"
-  assert! \-> action_line (&run_cli (&["ls", "-l"])) == "cli ls -l"
-  assert! \-> action_line (&inject "[1]") == "inject [1]"
-  assert! \-> action_line (&advance 16) == "advance 16ms"
-  assert! \-> action_line (&snapshot "/tmp/a.png") == "snapshot /tmp/a.png"
-  assert! \-> step_line (&given_act (click "#x")) == "given click #x"
-  assert! \-> step_line (&when_all ([hit "a", hit_in "b" "s"].to_vec ()) (click "#x")) == "when click #x  [a, b@s]"
-
-test "every query and expectation has a line"
-  assert! \-> query_line (&output ()) == "output"
-  assert! \-> query_line (&run_query (&["ls"])) == "run ls"
-  assert! \-> query_line (&graph (&["sessions"])) == "graph sessions"
-  assert! \-> expect_line (&contains "a") == "contains \"a\""
-  assert! \-> expect_line (&lacks "a") == "lacks \"a\""
-  assert! \-> expect_line (&equals "a") == "equals \"a\""
-  assert! \-> expect_line (&exists "#a") == "#a exists"
-  assert! \-> expect_line (&missing "#a") == "#a missing"
-  assert! \-> expect_line (&visible "#a") == "#a visible"
-  assert! \-> expect_line (&hidden "#a") == "#a hidden"
-  assert! \-> expect_line (&count ".a" 2) == "2 x .a"
-  assert! \-> expect_line (&exit_code 1) == "exit 1"
