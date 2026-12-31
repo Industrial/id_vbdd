@@ -1,0 +1,68 @@
+-- Text scanning's scenarios: which characters of a line are code (strings, char literals,
+-- interpolations, comments), and where a string, a bracketed group and a run of arguments end.
+-- The tools' scenarios use these through convert, lint and mutants; these pin the edges.
+
+import super::{args_end, bracket_end, code_mask, string_end}
+
+-- | What a scanning scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub mask (Vec bool)
+  pub at usize
+
+chars : &str -> Vec char
+chars s = s.chars ().collect ()
+
+-- A mask written as text: `c` for code, `.` for the rest.
+shown : &[bool] -> String
+shown mask = (mask.iter ().map (\m -> code_or_not (*m))).collect ()
+
+code_or_not : bool -> char
+code_or_not m
+  | m = 'c'
+  | _ = '.'
+
+-- | Text scanning's scenarios.
+pub suite : Suite W
+suite = feature "scan" "Reading Voltaic as text" ([
+  rule "mask" "which characters of a line are code" ([
+    outline_named "code" "the line's mask, with or without interpolations" ([
+      ("char", (("a 'x' b", false), "cc...cc")),
+      ("escaped-char", (("'\\n' c", false), "....cc")),
+      ("hole", (("\"a{{x}}b\" -- c", true), "...c...c....")),
+      ("no-hole", (("\"a{{x}}b\" -- c", false), ".......c....")),
+      ("escaped-quote", (("\"a\\\"b\" c", false), "......cc")),
+      ("double-brace", (("\"{{{{x\" c", true), ".....cc")),
+    ]) (\row -> [
+      when "the line is masked" (move \w -> W { mask = code_mask (row.0).0 (row.0).1, ...w }),
+      then "it is the row's mask" (move \w -> eq (shown (&w.mask)) (row.1.to_string ()))
+    ]),
+  ]),
+  rule "ends" "where a string, a group and arguments end" ([
+    outline_named "string" "a string ends after its closing quote, escapes skipped" ([
+      ("plain", ("\"ab\" x", 4)),
+      ("escaped", ("\"a\\\"b\" x", 6)),
+      ("unclosed", ("\"ab", 3)),
+    ]) (\row -> [
+      when "the string at 0 is scanned" (move \w -> W { at = string_end (&chars row.0) 0, ...w }),
+      then "it ends where the row says" (move \w -> eq w.at row.1)
+    ]),
+    outline_named "bracket" "a group ends at its own closing bracket, strings skipped" ([
+      ("then-more", ("(a) b", 3)),
+      ("nested-string", ("(a (b) \")\") c", 11)),
+      ("square", ("[x, [y]] z", 8)),
+      ("unclosed", ("(a (b)", 6)),
+    ]) (\row -> [
+      when "the group at 0 is scanned" (move \w -> W { at = bracket_end (&chars row.0) 0, ...w }),
+      then "it ends where the row says" (move \w -> eq w.at row.1)
+    ]),
+    outline_named "args" "n arguments: strings, groups and words" ([
+      ("three", (("f \"x y\" (a b) w, z", 3), 15)),
+      ("fewer-there", (("f a", 5), 3)),
+      ("none", (("f a b", 0), 1)),
+    ]) (\row -> [
+      when "the arguments after f are scanned" (move \w -> W { at = args_end (&chars (row.0).0) 1 (row.0).1, ...w }),
+      then "they end where the row says" (move \w -> eq w.at row.1)
+    ]),
+  ]),
+])

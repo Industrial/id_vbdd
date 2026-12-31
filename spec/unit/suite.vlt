@@ -1,0 +1,119 @@
+-- A suite's scenarios: a sound suite has no problems; plans follow the filter and mark expected
+-- failures; duplicates, hits, keyframes and changes that do not match the model or the tree are
+-- problems, each naming where it is. The e2e tree's builders (`feature`, `rule`, `scenario`,
+-- `when`, `then`) are named by path: the unit layer's own have those names here.
+
+import super::{Planned, frame_problem, hit_problem, plan, problems}
+import crate::change::{Change, accepted, adds, implemented, modifies, proposed, removes}
+import crate::model::{Model, animation, handler, in_states, model_of, timer}
+import crate::tree::{Feature, Keyframe, click, dump, exists, then_frame, when_in}
+
+-- | What a suite scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub changes (Vec Change)
+  pub planned (Vec Planned)
+  pub lines (Vec String)
+  pub counts (Vec usize)
+  pub problem (Option String)
+
+-- Two handlers (one in two states), an animation and a timer.
+model : Model
+model =
+  toggle = in_states (handler "p.toggle" "src/p.vlt:on_key") (&["open", "closed"])
+  slide  = animation "p.slide" "src/p.vlt:slide" (&["0", "1"])
+  model_of (Vec::from ([handler "c.inc" "src/c.vlt:on_click", toggle, slide, timer "t" "src/t.vlt:tick"]))
+
+-- Feature f with two sound scenarios, feature g with an empty one.
+features : Vec Feature
+features =
+  good = crate::tree::scenario "good" "Fine" (Vec::from ([crate::tree::when "c.inc" (click "#inc"), when_in "p.toggle" "open" (click "#p"), then_frame "p.slide" "1" (dump ()) (exists "#p")]))
+  other = crate::tree::scenario "other" "Fine too" (Vec::from ([crate::tree::when "c.inc" (click "#inc")]))
+  Vec::from ([crate::tree::feature "f" "F" (Vec::from ([crate::tree::rule "r" "R" (Vec::from ([good, other]))])), crate::tree::feature "g" "G" (Vec::from ([crate::tree::rule "s" "S" (Vec::from ([crate::tree::scenario "x" "X" (Vec::new ())]))]))])
+
+-- The sample suite with these changes.
+sample : &W -> super::Suite
+sample w = super::suite (model ()) (features ()) (w.changes.clone ())
+
+-- A proposed change that adds f/r/other.
+pending_other : W -> W
+pending_other w = W { changes = Vec::from ([adds (proposed "0001-a" "A" "w") (&["f/r/other"])]), ...w }
+
+strings : &[&str] -> Vec String
+strings xs = crate::model::strings xs
+
+keyframe : &str -> &str -> Keyframe
+keyframe e f = Keyframe { entry = e.to_string (), frame = f.to_string () }
+
+-- An id, a scenario and a change twice each: the suite's problems.
+duplicated : W -> W
+duplicated w =
+  twice = crate::tree::scenario "x" "X" (Vec::new ())
+  fs = Vec::from ([crate::tree::feature "f" "F" (Vec::from ([crate::tree::rule "r" "R" (Vec::from ([twice.clone (), twice]))]))])
+  s = super::suite (model_of (Vec::from ([timer "t" "s", timer "t" "s"]))) fs (Vec::from ([proposed "0001-a" "A" "w", accepted "0001-a" "A" "w"]))
+  W { lines = problems (&s), ...w }
+
+-- A scenario with a hit the model does not have and a keyframe of a handler: the problems.
+bad_scenario : W -> W
+bad_scenario w =
+  bad = crate::tree::scenario "bad" "Bad" (Vec::from ([crate::tree::when "nope" (click "#x"), then_frame "c.inc" "1" (dump ()) (exists "#x"), crate::tree::then (dump ()) (exists "#x")]))
+  fs = Vec::from ([crate::tree::feature "f" "F" (Vec::from ([crate::tree::rule "r" "R" (Vec::from ([bad]))]))])
+  W { lines = problems (&super::suite (model ()) fs (Vec::new ())), ...w }
+
+-- | A suite's scenarios.
+pub suite : Suite W
+suite = feature "suite" "A suite checked before it runs, and planned" ([
+  rule "sound" "a sound suite and its plan" ([
+    scenario "sound" "a sound suite has no problems" ([
+      having "a change adding a scenario that exists" pending_other,
+      when "the suite is checked" (\w -> W { lines = problems (&sample (&w)), ...w }),
+      then "nothing is wrong" (\w -> len (&w.lines) 0)
+    ]),
+    scenario "plan" "the whole plan is the tree in order, the pending change's scenario expected to fail" ([
+      having "a change adding f/r/other" pending_other,
+      when "everything is planned" (\w -> W { planned = plan (&sample (&w)) "", ...w }),
+      then "the three scenarios, in tree order" (\w -> eq ((w.planned.iter ().map (\p -> p.placed.id.clone ())).collect () : Vec String) (strings (&["f/r/good", "f/r/other", "g/s/x"]))),
+      then "only f/r/other expects to fail, by the change" (\w -> eq ((w.planned.iter ().map (\p -> p.expect_fail.clone ())).collect () : Vec (Option String)) (Vec::from ([None, Some ("0001-a".to_string ()), None])))
+    ]),
+    scenario "filters" "plans follow the filter" ([
+      having "a change adding f/r/other" pending_other,
+      when "a feature, one id and an unknown feature are planned" (\w -> W { counts = (["g", "f/r/good", "h"].iter ().map (\f -> (plan (&sample (&w)) f).len ())).collect (), ...w }),
+      then "one, one and none" (\w -> eq (w.counts.clone ()) (Vec::from ([1, 1, 0])))
+    ]),
+  ]),
+  rule "problems" "what no run can close" ([
+    scenario "duplicates" "duplicates in the model, the tree and the changes are problems" ([
+      when "a suite with an id, a scenario and a change twice each is checked" duplicated,
+      then "each is named" (\w -> eq (w.lines.clone ()) (strings (&["model: the id t is named more than once", "tree: the scenario f/r/x is defined more than once", "changes: the change 0001-a is defined more than once"])))
+    ]),
+    outline_named "hits" "hits must name entries, and states exactly when the entry has them" ([
+      ("unknown", (crate::tree::hit "nope", Some "when names nope, which the model does not have")),
+      ("state-on-plain", (crate::tree::hit_in "c.inc" "open", Some "when names c.inc in the state open, but it has no states")),
+      ("not-its-state", (crate::tree::hit_in "p.toggle" "gone", Some "when names p.toggle in the state gone, which is not one of its states (open, closed)")),
+      ("no-state", (crate::tree::hit "p.toggle", Some "when names p.toggle without a state; name one of open, closed")),
+      ("its-state", (crate::tree::hit_in "p.toggle" "closed", None)),
+      ("plain", (crate::tree::hit "c.inc", None)),
+    ]) (\row -> [
+      when "the hit is checked against the model" (move \w -> W { problem = hit_problem (&model ()) (&row.0), ...w }),
+      then "it is the row's problem, or none" (move \w -> eq (w.problem.clone ()) (row.1.map (\s -> s.to_string ())))
+    ]),
+    outline_named "keyframes" "keyframes must be the animation's" ([
+      ("its", (("p.slide", "1"), None)),
+      ("not-its", (("p.slide", "0.5"), Some "then asserts the keyframe 0.5 of p.slide, which is not one of its keyframes")),
+      ("not-animation", (("c.inc", "1"), Some "then asserts a keyframe of c.inc, which is not an animation")),
+      ("unknown", (("zz", "1"), Some "then asserts a keyframe of zz, which the model does not have")),
+    ]) (\row -> [
+      when "the keyframe is checked against the model" (move \w -> W { problem = frame_problem (&model ()) (&keyframe (row.0).0 (row.0).1), ...w }),
+      then "it is the row's problem, or none" (move \w -> eq (w.problem.clone ()) (row.1.map (\s -> s.to_string ())))
+    ]),
+    scenario "scenario-id" "scenario problems carry the scenario id" ([
+      when "a scenario with an unknown hit and a keyframe of a handler is checked" bad_scenario,
+      then "both problems name f/r/bad" (\w -> eq (w.lines.clone ()) (strings (&["f/r/bad: when names nope, which the model does not have", "f/r/bad: then asserts a keyframe of c.inc, which is not an animation"])))
+    ]),
+    scenario "changes" "changes must name scenarios that exist, and removals must match the status" ([
+      having "changes naming missing scenarios, a pending removal of a missing one, an implemented removal of a present one" (\w -> W { changes = Vec::from ([modifies (adds (proposed "0001-a" "A" "w") (&["f/r/zz"])) (&["f/r/yy"]), removes (proposed "0002-b" "B" "w") (&["f/r/gone", "f/r/good"]), removes (implemented "0003-c" "C" "w") (&["f/r/other", "f/r/old"])]), ...w }),
+      when "the suite is checked" (\w -> W { lines = problems (&sample (&w)), ...w }),
+      then "each mismatch is named" (\w -> eq (w.lines.clone ()) (strings (&["change 0001-a: names the scenario f/r/zz, which does not exist", "change 0001-a: names the scenario f/r/yy, which does not exist", "change 0002-b: removes the scenario f/r/gone, which does not exist", "change 0003-c: is implemented, but the scenario f/r/other it removes is still there"])))
+    ]),
+  ]),
+])

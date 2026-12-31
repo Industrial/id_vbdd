@@ -1,0 +1,108 @@
+-- The `--test-driver` protocol's scenarios: acts become command lines (or none, for the acts
+-- the protocol does not carry), answers are ok, errors or broken, and a dump's nodes are read
+-- from a full answer or a bare list.
+
+import serde_json::Value
+import super::{DUMP_COMMAND, answer_of, command_of, nodes_of}
+import crate::driver::{Node, Rect}
+import crate::tree::{advance, click, drag, drop_on, inject, key_with, run_cli, snapshot, type_text, wheel}
+
+-- | What a protocol scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub command (Option String)
+  pub answer (Option (Result Value String))
+  pub nodes (Option (Result (Vec Node) String))
+
+-- The nodes read, or none.
+nodes : &W -> Vec Node
+nodes w = ((w.nodes.clone ()).and_then (\r -> r.ok ())).unwrap_or_default ()
+
+strings : &[&str] -> Vec String
+strings xs = crate::model::strings xs
+
+pairs : &[(&str, &str)] -> Vec (String, String)
+pairs xs = (xs.iter ().map (\p -> (p.0.to_string (), p.1.to_string ()))).collect ()
+
+answered : W -> &str -> W
+answered w line = W { answer = Some (answer_of line), ...w }
+
+dumped : W -> &str -> W
+dumped w json =
+  v = (serde_json::from_str json).unwrap () : Value
+  W { nodes = Some (nodes_of (&v)), ...w }
+
+-- | The protocol's scenarios.
+pub suite : Suite W
+suite = feature "protocol" "The --test-driver protocol" ([
+  rule "commands" "acts become protocol commands" ([
+    outline_named "carried" "the act's command line" ([
+      ("click", (click "#a", "{{\"click\":{{\"mods\":[],\"sel\":\"#a\"}}}}")),
+      ("key", (key_with "s" (&["ctrl"]), "{{\"key\":{{\"key\":\"s\",\"mods\":[\"ctrl\"]}}}}")),
+      ("type", (type_text "hi", "{{\"type\":{{\"text\":\"hi\"}}}}")),
+      ("wheel", (wheel "#c" (-1) false, "{{\"wheel\":{{\"ctrl\":false,\"dy\":-1,\"sel\":\"#c\"}}}}")),
+      ("drag", (drag "#a" "#b", "{{\"drag\":{{\"from\":\"#a\",\"to\":\"#b\"}}}}")),
+      ("advance", (advance 16, "{{\"advance\":{{\"ms\":16}}}}")),
+      ("snapshot", (snapshot "/x.png", "{{\"snapshot\":{{\"path\":\"/x.png\"}}}}")),
+    ]) (\row -> [
+      when "the act is put as a command" (move \w -> W { command = command_of (&row.0), ...w }),
+      then "it is the row's line" (move \w -> eq (w.command.clone ()) (Some (row.1.to_string ())))
+    ]),
+    outline_named "not-carried" "acts the protocol does not carry have no command" ([
+      ("cli", run_cli (&["ls"])),
+      ("inject", inject "[1]"),
+      ("drop", drop_on "#a" "/f"),
+    ]) (\row -> [
+      when "the act is put as a command" (move \w -> W { command = command_of (&row), ...w }),
+      then "there is none" (\w -> none (&w.command))
+    ]),
+    scenario "dump" "the dump command" ([
+      when "the dump command is taken" (\w -> W { command = Some (DUMP_COMMAND.to_string ()), ...w }),
+      then "it is an empty dump object" (\w -> eq (w.command.clone ()) (Some ("{{\"dump\":{{}}}}".to_string ())))
+    ]),
+  ]),
+  rule "answers" "answers are ok, errors, or broken" ([
+    scenario "ok" "an ok answer is its JSON" ([
+      when "an ok answer is read" (\w -> answered w "{{\"ok\":true,\"now\":16}}"),
+      then "it is Ok" (\w -> is_true (w.answer.as_ref ().is_some_and (\a -> a.is_ok ())))
+    ]),
+    outline_named "refused" "an answer that is not ok is the app's error, or says what is wrong" ([
+      ("error", ("{{\"ok\":false,\"error\":\"no such element: #x\"}}", "no such element: #x")),
+      ("error-not-text", ("{{\"ok\":false,\"error\":7}}", "7")),
+      ("no-ok", ("{{\"now\":1}}", "an answer without ok: {{\"now\":1}}")),
+    ]) (\row -> [
+      when "the answer is read" (move \w -> answered w row.0),
+      then "it is the row's error" (move \w -> eq (w.answer.clone ()) (Some (Err (row.1.to_string ()))))
+    ]),
+    scenario "broken" "a line that is not JSON is an error" ([
+      when "a broken line is read" (\w -> answered w "nope"),
+      then "it is Err" (\w -> is_true (w.answer.as_ref ().is_some_and (\a -> a.is_err ())))
+    ]),
+  ]),
+  rule "nodes" "a dump answer's nodes" ([
+    scenario "full" "a dump answer's nodes, with lists, strings, boxes, anim and attrs" ([
+      when "a dump answer with two nodes is read" (\w -> dumped w "{{\"ok\":true,\"now\":0,\"nodes\":[{{\"id\":\"stop\",\"tag\":\"button\",\"classes\":[\"btn\",\"red\"],\"text\":\"Stop\",\"box\":[1,2,3,4],\"visible\":true,\"anim\":\"card-open:0.5\"}},{{\"id\":\"x\",\"classes\":\"a b\",\"visible\":false,\"attrs\":{{\"data-k\":\"v\",\"n\":1}}}}]}}"),
+      then "there are two" (\w -> len (&nodes w) 2),
+      then "the first has its id, tag, classes, box and anim" (\w -> all ([
+        eq ((nodes w)[0].id.as_str ()) "stop",
+        eq ((nodes w)[0].tag.as_str ()) "button",
+        eq ((nodes w)[0].classes.clone ()) (strings (&["btn", "red"])),
+        eq ((nodes w)[0].rect) (Rect { x = 1.0, y = 2.0, w = 3.0, h = 4.0 }),
+        eq ((nodes w)[0].attrs.clone ()) (pairs (&[("data-anim", "card-open:0.5")])),
+      ])),
+      then "the second has its classes from a string, is hidden, and has its attrs" (\w -> all ([
+        eq ((nodes w)[1].classes.clone ()) (strings (&["a", "b"])),
+        is_false ((nodes w)[1].visible),
+        eq ((nodes w)[1].attrs.clone ()) (pairs (&[("data-k", "v"), ("n", "1")])),
+      ]))
+    ]),
+    scenario "bare" "a bare list is a dump" ([
+      when "a bare list is read" (\w -> dumped w "[{{\"id\":\"a\"}}]"),
+      then "its node is visible, with no classes" (\w -> all ([eq ((nodes w)[0].id.as_str ()) "a", is_true ((nodes w)[0].visible), len (&(nodes w)[0].classes) 0]))
+    ]),
+    scenario "not-dump" "anything else is not a dump" ([
+      when "an answer without nodes is read" (\w -> dumped w "{{\"ok\":true}}"),
+      then "it is Err" (\w -> is_true (w.nodes.as_ref ().is_some_and (\r -> r.is_err ())))
+    ]),
+  ]),
+])

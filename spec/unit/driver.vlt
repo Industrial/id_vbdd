@@ -1,0 +1,129 @@
+-- The Driver capability's scenarios: modes have names that parse back, driver errors show their
+-- message, selectors match ids, classes (all of them) and tags, a dump's text is its nodes'
+-- texts, and each expectation holds or says what it saw instead.
+
+import super::{Answer, Mode, Node, Rect, check, driver_error, mode_name, mode_of, nodes_answer, select, text_answer}
+import crate::tree::{Expect, attr, count, equals, exists, exit_code, hidden, missing, text, visible}
+
+-- | What a driver scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub answer Answer
+  pub checked (Option (Result () String))
+  pub modes (Vec (Option Mode))
+  pub text String
+  pub found usize
+
+node : &str -> &str -> &[&str] -> &str -> bool -> Node
+node id tag classes text visible = Node {
+  id = id.to_string (),
+  tag = tag.to_string (),
+  classes = crate::model::strings classes,
+  text = text.to_string (),
+  rect = Rect::default (),
+  visible,
+  attrs = Vec::from ([("data-anim".to_string (), "open:0.5".to_string ())]),
+}
+
+-- A dump: a big number, a hidden panel, and a button; the panel and the button are boxes.
+doc : Answer
+doc = nodes_answer (Vec::from ([node "count" "span" (&["num", "big"]) "3" true, node "panel" "div" (&["box"]) "" false, node "ok" "button" (&["box"]) "OK" true]))
+
+with_doc : W -> W
+with_doc w = W { answer = doc (), ...w }
+
+checked : W -> &Expect -> W
+checked w e = W { checked = Some (check (&w.answer) e), ...w }
+
+is_ok : &W -> Check
+is_ok w = eq (w.checked.as_ref ().map (\r -> r.is_ok ())) (Some true)
+
+-- | The Driver capability's scenarios.
+pub suite : Suite W
+suite = feature "driver" "The Driver capability" ([
+  rule "names" "modes and errors" ([
+    scenario "modes" "modes have names and parse back" ([
+      when "each mode's name, and a stranger, are parsed" (\w -> W { modes = Vec::from ([mode_of (mode_name Mode::Headless), mode_of (mode_name Mode::Window), mode_of "tty"]), ...w }),
+      then "each mode comes back, the stranger does not" (\w -> eq (w.modes.clone ()) (Vec::from ([Some Mode::Headless, Some Mode::Window, None])))
+    ]),
+    scenario "error" "driver errors display their message" ([
+      when "an error is shown" (\w -> W { text = (driver_error "gone").to_string (), ...w }),
+      then "it is its message" (\w -> eq (w.text.as_str ()) "gone")
+    ]),
+  ]),
+  rule "selectors" "selectors match ids, classes and tags" ([
+    outline "select" "how many nodes the selector matches" ([
+      ("#count", 1),
+      (".box", 2),
+      ("button", 1),
+      ("#nope", 0),
+      (".num.big", 1),
+      (".num.box", 0),
+    ]) (\row -> [
+      having "the dump" with_doc,
+      when "the selector is applied" (move \w -> W { found = (select (&w.answer.nodes) row.0).len (), ...w }),
+      then "it is the row's count" (move \w -> eq w.found row.1)
+    ]),
+    scenario "dump-text" "a dump's text is its nodes' texts" ([
+      when "the dump is made" with_doc,
+      then "its text is the non-empty texts, a line each" (\w -> eq (w.answer.text.as_str ()) "3\nOK")
+    ]),
+  ]),
+  rule "expectations" "each expectation holds or says what it saw" ([
+    outline_named "holds" "whether the expectation holds of the dump" ([
+      ("contains", (crate::tree::contains "OK", true)),
+      ("contains-not", (crate::tree::contains "KO", false)),
+      ("lacks", (crate::tree::lacks "KO", true)),
+      ("lacks-not", (crate::tree::lacks "OK", false)),
+      ("equals-not", (equals "3", false)),
+      ("exists", (exists "#panel", true)),
+      ("exists-not", (exists "#nope", false)),
+      ("missing", (missing "#nope", true)),
+      ("visible", (visible "#ok", true)),
+      ("visible-not", (visible "#panel", false)),
+      ("hidden", (hidden "#panel", true)),
+      ("hidden-none", (hidden "#nope", true)),
+      ("hidden-not", (hidden "#ok", false)),
+      ("count", (count ".box" 2, true)),
+      ("text", (text "#count" "3", true)),
+      ("text-none", (text "#nope" "4", false)),
+      ("attr", (attr "#panel" "data-anim" "open:0.5", true)),
+      ("attr-value", (attr "#panel" "data-anim" "open:1", false)),
+      ("attr-name", (attr "#panel" "data-x" "1", false)),
+      ("attr-none", (attr "#nope" "data-anim" "1", false)),
+    ]) (\row -> [
+      having "the dump" with_doc,
+      when "the expectation is checked" (move \w -> checked w (&row.0)),
+      then "it holds, or not, as the row says" (move \w -> eq (w.checked.as_ref ().map (\r -> r.is_ok ())) (Some row.1))
+    ]),
+    outline_named "says" "a failed expectation says what it saw" ([
+      ("missing", (missing "#panel", "expected no node matching #panel, found 1")),
+      ("count", (count ".box" 3, "expected 3 nodes matching .box, found 2")),
+      ("text", (text "#count" "4", "expected #count to have text \"4\", got \"3\"")),
+    ]) (\row -> [
+      having "the dump" with_doc,
+      when "the expectation is checked" (move \w -> checked w (&row.0)),
+      then "it fails with the row's words" (move \w -> eq (w.checked.clone ()) (Some (Err (row.1.to_string ()))))
+    ]),
+    scenario "equals" "equals ignores surrounding whitespace" ([
+      having "a text answer with spaces around it" (\w -> W { answer = text_answer " 3\nOK \n", ...w }),
+      when "it is checked for equality" (\w -> checked w (&equals "3\nOK")),
+      then "it holds" is_ok
+    ]),
+    scenario "exit" "the exit code is checked" ([
+      having "an answer that exited 2" (\w -> W { answer = Answer { exit = Some 2, ...text_answer "usage" }, ...w }),
+      when "exit 2 is expected" (\w -> checked w (&exit_code 2)),
+      then "it holds" is_ok,
+      when "exit 0 is expected" (\w -> checked w (&exit_code 0)),
+      then "it says what it got" (\w -> eq (w.checked.clone ()) (Some (Err ("expected exit code 0, got Some(2)".to_string ()))))
+    ]),
+    outline_named "first-shown" "text checks prefer the first visible match" ([
+      ("hidden-first", (Vec::from ([node "a" "b" (&["x"]) "hidden" false, node "c" "b" (&["x"]) "shown" true]), "shown")),
+      ("none-shown", (Vec::from ([node "a" "b" (&["x"]) "first" false]), "first")),
+    ]) (\row -> [
+      having "the row's nodes" (move \w -> W { answer = nodes_answer (row.0.clone ()), ...w }),
+      when "the text of .x is checked" (move \w -> checked w (&text ".x" row.1)),
+      then "it holds" is_ok
+    ]),
+  ]),
+])

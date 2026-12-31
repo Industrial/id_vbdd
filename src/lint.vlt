@@ -3,7 +3,9 @@
 --
 --   test-block    a `test "…"` block in a `.vlt` or `.vlt.md`
 --   rust-test     `#[test]` (or `#[tokio::test]`, …) in hand-written Rust, other than inside
---                 id_vbdd's own `module!` macro (`--vlt-only` skips `.rs` files)
+--                 id_vbdd's own `module!` macro (`--vlt-only` skips `.rs` files), and other
+--                 than id_vbdd's negative control (`tests/negative.rs` of the crate whose
+--                 src/lib.rs defines `module!`: `check` cannot be tested by its own scenarios)
 --   raw-scenario  a `raw` scenario left by `vbdd convert`, not yet having / when / then
 --   no-when       a scenario of a spec's `suite` without a `when` (or `when_try`) step
 --   no-then       a scenario of a spec's `suite` without a `then` step
@@ -84,8 +86,8 @@ file_findings files path text o
   | is_vlt path && is_spec path = [vlt_findings path text o, spec_findings files path text].concat ()
   | is_vlt path                 = vlt_findings path text o
   | path.ends_with ".rs"        =
-    | o.vlt_only = Vec::new ()
-    | _          = rust_findings path text
+    | o.vlt_only || negative_control files path = Vec::new ()
+    | _                                         = rust_findings path text
   | o.docs                      = fill_findings path text
   | _                           = Vec::new ()
 
@@ -134,6 +136,14 @@ documented lines i =
   before = (lines[0..i].iter ().rev ().find (\l -> !(l.trim_start ().starts_with '@'))).map (\l -> l.trim_start ().to_string ())
   before.is_some_and (\l -> l.starts_with "-- |")
 
+-- id_vbdd's own negative control: `tests/negative.rs` of the crate whose src/lib.rs defines
+-- `module!` (`macro_rules! module`), which only id_vbdd does. A failing suite must fail
+-- `check`, and scenarios run by `check` cannot show that. No other file or crate is let off.
+negative_control : &[(String, String)] -> &str -> bool
+negative_control files path =
+  Some root = path.strip_suffix "tests/negative.rs" else return false
+  lib = "{root}src/lib.rs"
+  (root.is_empty () || root.ends_with '/') && files.iter ().any (\f -> f.0 == lib && f.1.contains "macro_rules! module")
 -- Hand-written Rust: test attributes, except inside `macro_rules! module` (the `module!` glue).
 rust_findings : &str -> &str -> Vec Finding
 rust_findings path text =

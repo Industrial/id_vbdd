@@ -15,21 +15,24 @@
 
 import std::collections::BTreeSet
 
--- How the app is entered.
+-- | How the app is entered.
 @derive Debug Clone Copy PartialEq Eq PartialOrd Ord Hash
 pub data Kind
-  -- A click, key, wheel, drag, drop or input handler in the UI.
+  -- | A click, key, wheel, drag, drop or input handler in the UI.
   = Handler
-  -- A graph event or a daemon API request.
+  -- | A graph event or a daemon API request.
   | Event
+  -- | A timer firing.
   | Timer
+  -- | An animation, checked at its keyframes.
   | Animation
-  -- A CLI subcommand or flag.
+  -- | A CLI subcommand or flag.
   | Cli
 
+-- | Every kind, in the order coverage tables list them.
 pub const KINDS : [Kind; 5] = [Kind::Handler, Kind::Event, Kind::Timer, Kind::Animation, Kind::Cli]
 
--- The kind's name, as models, reports and coverage tables spell it.
+-- | The kind's name, as models, reports and coverage tables spell it.
 pub kind_name : Kind -> &'static str
 kind_name k =
   | k is Kind::Handler   = "handler"
@@ -38,29 +41,38 @@ kind_name k =
   | k is Kind::Animation = "animation"
   | k is Kind::Cli       = "cli"
 
--- One way in. `id` is stable (`card.stop.arm`); `source` says where it lives
--- (`file:fn`); `states` are the app states it applies in (none: any state);
--- `keyframes` are an animation's checkpoints, each of which must be asserted.
+-- | One way in. `id` is stable (`card.stop.arm`); `source` says where it lives
+-- | (`file:fn`); `states` are the app states it applies in (none: any state);
+-- | `keyframes` are an animation's checkpoints, each of which must be asserted.
 @derive Debug Clone PartialEq Eq
 pub data Entry
+  -- | The stable id, `card.stop.arm`.
   pub id        String
+  -- | How the app is entered here.
   pub kind      Kind
+  -- | Where it lives, `file:fn`.
   pub source    String
+  -- | The app states it applies in; empty: any state.
   pub states    (Vec String)
+  -- | An animation's checkpoints, each of which a scenario must assert.
   pub keyframes (Vec String)
-  -- What an app's lint finds at `source` (`onclick ~ NEEDLE`, `key Enter`, `flag --demo`), to
-  -- tell apart several entries in one function; free-form, empty when not needed.
+  -- | What an app's lint finds at `source` (`onclick ~ NEEDLE`, `key Enter`, `flag --demo`), to
+  -- | tell apart several entries in one function; free-form, empty when not needed.
   pub hook      String
-  -- One line on what the entry does.
+  -- | One line on what the entry does.
   pub what      String
 
+-- | The interaction model: every way into an app, one entry each.
 @derive Debug Clone PartialEq Eq
 pub data Model
+  -- | The entries, in the order the app's model lists them.
   pub entries (Vec Entry)
 
+-- | Each `&str` as a `String`.
 pub strings : &[&str] -> Vec String
 strings xs = (xs.iter ().map (\s -> s.to_string ())).collect ()
 
+-- | An entry of this kind, id and source, with no states, keyframes, hook or description.
 pub entry : Kind -> &str -> &str -> Entry
 entry kind id source = Entry {
   id = id.to_string (),
@@ -72,57 +84,62 @@ entry kind id source = Entry {
   what = String::new (),
 }
 
+-- | A UI handler: a click, key, wheel, drag, drop or input.
 pub handler : &str -> &str -> Entry
 handler id source = entry Kind::Handler id source
 
+-- | A graph event or a daemon API request.
 pub event : &str -> &str -> Entry
 event id source = entry Kind::Event id source
 
+-- | A timer.
 pub timer : &str -> &str -> Entry
 timer id source = entry Kind::Timer id source
 
+-- | A CLI subcommand or flag.
 pub cli : &str -> &str -> Entry
 cli id source = entry Kind::Cli id source
 
--- An animation and the keyframes a scenario must assert.
+-- | An animation and the keyframes a scenario must assert.
 pub animation : &str -> &str -> &[&str] -> Entry
 animation id source keyframes = Entry {
   keyframes = strings keyframes,
   ...entry Kind::Animation id source
 }
 
--- The entry, applying only in these app states: each (entry, state) pair is
--- then a coverage target of its own.
+-- | The entry, applying only in these app states: each (entry, state) pair is
+-- | then a coverage target of its own.
 pub in_states : Entry -> &[&str] -> Entry
 in_states e states = Entry {
   states = strings states,
   ...e
 }
 
--- The entry with the locator an app's lint finds at its source.
+-- | The entry with the locator an app's lint finds at its source.
 pub hooked : Entry -> &str -> Entry
 hooked e hook = Entry {
   hook = hook.to_string (),
   ...e
 }
 
--- The entry with one line on what it does.
+-- | The entry with one line on what it does.
 pub described : Entry -> &str -> Entry
 described e what = Entry {
   what = what.to_string (),
   ...e
 }
 
+-- | The model of these entries.
 pub model_of : Vec Entry -> Model
 model_of entries = Model {
   entries,
 }
 
--- The entry with this id.
+-- | The entry with this id.
 pub find : &Model -> &str -> Option Entry
 find m id = (m.entries.iter ().find (\e -> e.id == id)).cloned ()
 
--- The values that occur more than once, sorted, each once.
+-- | The values that occur more than once, sorted, each once.
 pub duplicates : Vec String -> Vec String
 duplicates xs =
   mut ids = xs
@@ -131,18 +148,21 @@ duplicates xs =
   dups.dedup ()
   dups
 
--- Ids named more than once.
+-- | Ids named more than once.
 pub duplicate_ids : &Model -> Vec String
 duplicate_ids m = duplicates $ (m.entries.iter ().map (\e -> e.id.clone ())).collect ()
 
--- A model checked against the ids a source scan found (an app's lint): the
--- ids the code has and the model misses, and the ids the model names that the
--- code no longer has. Both empty is a clean model.
+-- | A model checked against the ids a source scan found (an app's lint): the
+-- | ids the code has and the model misses, and the ids the model names that the
+-- | code no longer has. Both empty is a clean model.
 @derive Debug Clone PartialEq Eq
 pub data Lint
+  -- | Ids the code has and the model misses.
   pub missing (Vec String)
+  -- | Ids the model names and the code no longer has.
   pub stale   (Vec String)
 
+-- | The model checked against the ids a source scan found.
 pub lint : &Model -> &[String] -> Lint
 lint m found =
   named  = (m.entries.iter ().map (\e -> e.id.clone ())).collect () : BTreeSet String
@@ -152,65 +172,13 @@ lint m found =
     stale = (named.difference (&in_code)).cloned ().collect (),
   }
 
+-- | Whether nothing is missing and nothing stale.
 pub lint_clean : &Lint -> bool
 lint_clean l = l.missing.is_empty () && l.stale.is_empty ()
 
--- The lint as lines for a build failure.
+-- | The lint as lines for a build failure.
 pub lint_report : &Lint -> String
 lint_report l =
   missing = (l.missing.iter ().map (\id -> "missing from the model: {id}\n")).collect () : String
   stale   = (l.stale.iter ().map (\id -> "stale in the model (not in the code): {id}\n")).collect () : String
   "{missing}{stale}"
-
-@cfg test
-sample : Model
-sample =
-  click = in_states (handler "a.click" "src/a.vlt:on_click") (&["open", "closed"])
-  open  = animation "a.open" "src/a.vlt:open" (&["0", "1"])
-  model_of $ [click, timer "t.tick" "src/t.vlt:tick", open, event "g.ev" "src/g.vlt:on", cli "cli.run" "src/cli.vlt:run"].to_vec ()
-
-test "the constructors set the kind, states and keyframes"
-  m = sample ()
-  assert! \-> m.entries[0].kind == Kind::Handler
-  assert! \-> m.entries[0].states == ["open".to_string (), "closed".to_string ()].to_vec ()
-  assert! \-> m.entries[1].kind == Kind::Timer
-  assert! \-> m.entries[2].kind == Kind::Animation
-  assert! \-> m.entries[2].keyframes == ["0".to_string (), "1".to_string ()].to_vec ()
-  assert! \-> m.entries[3].kind == Kind::Event
-  assert! \-> m.entries[4].kind == Kind::Cli
-
-test "kinds have their model names"
-  names = (KINDS.iter ().map (\k -> kind_name (*k))).collect () : Vec (&str)
-  assert! \-> names == ["handler", "event", "timer", "animation", "cli"].to_vec ()
-
-test "find looks an entry up by id"
-  m = sample ()
-  assert! \-> (find (&m) "t.tick").map (\e -> e.kind) == Some Kind::Timer
-  assert! \-> find (&m) "nope" == None
-
-test "duplicate ids are reported once each"
-  m = model_of $ [timer "x" "s", timer "x" "s", timer "x" "s", timer "y" "s"].to_vec ()
-  assert! \-> duplicate_ids (&m) == ["x".to_string ()].to_vec ()
-  assert! \-> (duplicate_ids (&sample ())).is_empty ()
-
-test "the lint names missing and stale ids"
-  m = sample ()
-  found = ["a.click", "t.tick", "a.open", "g.ev", "cli.new"].map (\s -> s.to_string ())
-  l = lint (&m) (&found)
-  assert! \-> l.missing == ["cli.new".to_string ()].to_vec ()
-  assert! \-> l.stale == ["cli.run".to_string ()].to_vec ()
-  assert! \-> !lint_clean (&l)
-  assert! \-> lint_report (&l) == "missing from the model: cli.new\nstale in the model (not in the code): cli.run\n"
-
-test "a model that matches the code is clean"
-  m = sample ()
-  found = ["a.click", "t.tick", "a.open", "g.ev", "cli.run"].map (\s -> s.to_string ())
-  l = lint (&m) (&found)
-  assert! \-> lint_clean (&l)
-  assert! \-> lint_report (&l) == ""
-
-test "an entry carries its lint hook and a line on what it does"
-  e = described (hooked (handler "card.stop" "src/card.vlt:view") "onclick ~ stop") "Stops the session"
-  assert! \-> e.hook == "onclick ~ stop"
-  assert! \-> e.what == "Stops the session"
-  assert! \-> (timer "t" "s").hook.is_empty ()

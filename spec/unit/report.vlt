@@ -1,0 +1,121 @@
+-- The run report's scenarios: a line per outcome, the tally, the gaps that fail a run, the
+-- full report's verdict, XML escaping and the JUnit file.
+
+import super::{Tally, escape, full_report, gaps, junit, result_line, run_report, tally}
+import crate::coverage::{Coverage, coverage}
+import crate::model::{handler, model_of}
+import crate::runner::{Outcome, ScenarioResult}
+import crate::tree::hit
+
+-- | What a report scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub results (Vec ScenarioResult)
+  pub coverage (Option Coverage)
+  pub lines (Vec String)
+  pub text String
+  pub tally Tally
+
+result : &str -> Outcome -> u64 -> ScenarioResult
+result id outcome millis = ScenarioResult {
+  id = id.to_string (),
+  feature = "f".to_string (),
+  rule = "r<&>".to_string (),
+  title = "S".to_string (),
+  outcome,
+  millis,
+  hits = Vec::from ([hit "a"]),
+  frames = Vec::new (),
+}
+
+-- One result of each outcome.
+mixed : Vec ScenarioResult
+mixed = Vec::from ([result "f/r/ok" Outcome::Passed 1500, result "f/r/bad" (Outcome::Failed ("then: \"x\" <no>".to_string ())) 2, result "f/r/x" (Outcome::ExpectedFail ("0002-c".to_string ()) ("not yet".to_string ())) 3, result "f/r/up" (Outcome::UnexpectedPass ("0003-d".to_string ())) 4])
+
+-- The results, and the coverage of a model of these handlers by them.
+measured : W -> &[&str] -> W
+measured w ids =
+  m = model_of ((ids.iter ().map (\id -> handler id "s")).collect ())
+  W { coverage = Some (coverage (&m) (&w.results)), ...w }
+
+with_mixed : W -> W
+with_mixed w = W { results = mixed (), ...w }
+
+cov : &W -> Coverage
+cov w = w.coverage.clone ().unwrap ()
+
+strings : &[&str] -> Vec String
+strings xs = crate::model::strings xs
+
+-- | The run report's scenarios.
+pub suite : Suite W
+suite = feature "report" "What a run says" ([
+  rule "lines" "each scenario and the summary" ([
+    outline "line" "each outcome has its line" ([
+      (0, "PASS   f/r/ok  (1500 ms)"),
+      (1, "FAIL   f/r/bad  (2 ms)\n       then: \"x\" <no>"),
+      (2, "XFAIL  f/r/x  (change 0002-c: not yet)"),
+      (3, "XPASS  f/r/up  (change 0003-d is not implemented, yet this passes: the scenario proves nothing)"),
+    ]) (\row -> [
+      having "one result of each outcome" with_mixed,
+      when "the row's result is shown" (move \w -> W { text = result_line (&w.results[row.0]), ...w }),
+      then "it is the row's line" (move \w -> eq (w.text.as_str ()) row.1)
+    ]),
+    scenario "tally" "the tally counts each outcome, and the summary says it" ([
+      having "one result of each outcome" with_mixed,
+      when "they are tallied and reported" (\w -> W { tally = tally (&w.results), text = run_report (&w.results), ...w }),
+      then "one of each" (\w -> eq w.tally (Tally { passed = 1, failed = 1, expected = 1, unexpected = 1 })),
+      then "the summary line says so" (\w -> is_true (w.text.ends_with "4 scenarios: 1 passed, 1 failed, 1 expected-fail, 1 unexpected pass\n"))
+    ]),
+  ]),
+  rule "gaps" "what fails a run" ([
+    scenario "whole" "problems, failures, unexpected passes, and coverage on a whole run" ([
+      having "one result of each outcome, over handlers a and b" (\w -> measured (with_mixed w) (&["a", "b"])),
+      when "the gaps of the whole run are listed" (\w -> W { lines = gaps (&strings (&["dup"])) (&w.results) (&cov (&w)) true, ...w }),
+      then "the problem, the failure, the unexpected pass and the uncovered handler" (\w -> eq (w.lines.clone ()) (strings (&["problem: dup", "failed: f/r/bad", "unexpected pass: f/r/up", "not covered: handler b"])))
+    ]),
+    scenario "filtered" "a filtered run leaves coverage out" ([
+      having "one result of each outcome, over handlers a and b" (\w -> measured (with_mixed w) (&["a", "b"])),
+      when "the gaps of a filtered run are listed" (\w -> W { lines = gaps (&Vec::new ()) (&w.results) (&cov (&w)) false, ...w }),
+      then "only the failure and the unexpected pass" (\w -> len (&w.lines) 2)
+    ]),
+    scenario "verdict-ok" "the full report of a clean whole run ends with its coverage and ok" ([
+      having "one passing result over handler a" (\w -> measured (W { results = Vec::from ([result "f/r/ok" Outcome::Passed 1]), ...w }) (&["a"])),
+      when "the full report is written" (\w -> W { text = full_report (&Vec::new ()) (&w.results) (&cov (&w)) true, ...w }),
+      then "it ends with the coverage and ok" (\w -> is_true (w.text.ends_with "coverage: 1/1  100.0%\n  handler    1/1  100.0%\nok\n"))
+    ]),
+    scenario "verdict-gaps" "a filtered report with a problem says coverage is not counted, and the gaps" ([
+      having "one passing result over handler a" (\w -> measured (W { results = Vec::from ([result "f/r/ok" Outcome::Passed 1]), ...w }) (&["a"])),
+      when "the full report of a filtered run with a problem is written" (\w -> W { text = full_report (&strings (&["p"])) (&w.results) (&cov (&w)) false, ...w }),
+      then "it starts with the problem and ends with the gap count" (\w -> all ([is_true (w.text.starts_with "problem: p\n"), is_true (w.text.ends_with "coverage: not counted (a filtered run)\ngaps: 1\n")]))
+    ]),
+  ]),
+  rule "junit" "the JUnit file for CI" ([
+    scenario "escape" "XML text is escaped" ([
+      when "markup characters are escaped" (\w -> W { text = escape "a<b>&\"c'", ...w }),
+      then "each is an entity" (\w -> eq (w.text.as_str ()) "a&lt;b&gt;&amp;&quot;c&apos;")
+    ]),
+    scenario "file" "the JUnit file has the scenarios and the gaps" ([
+      having "one result of each outcome, over handlers a and b" (\w -> measured (with_mixed w) (&["a", "b"])),
+      when "the JUnit file of the whole run is written, with a problem" (\w -> W { text = junit (&strings (&["dup <id>"])) (&w.results) (&cov (&w)) true, ...w }),
+      then "it opens with the scenarios suite" (\w -> is_true (w.text.starts_with "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"vbdd\">\n  <testsuite name=\"scenarios\" tests=\"4\" failures=\"2\" skipped=\"1\" time=\"1.509\">\n")),
+      then "each outcome is a testcase, escaped" (\w -> all ([
+        contains (&w.text) "    <testcase classname=\"f.r&lt;&amp;&gt;\" name=\"f/r/ok\" time=\"1.500\"/>\n",
+        contains (&w.text) "<failure message=\"then: &quot;x&quot; &lt;no&gt;\"/>",
+        contains (&w.text) "<skipped message=\"expected fail (change 0002-c): not yet\"/>",
+        contains (&w.text) "<failure message=\"unexpected pass: change 0003-d is not implemented\"/>",
+      ])),
+      then "the problem and the gap are the model suite's failures" (\w -> all ([
+        contains (&w.text) "  <testsuite name=\"model\" tests=\"2\" failures=\"2\" skipped=\"0\" time=\"0.000\">\n",
+        contains (&w.text) "<testcase classname=\"problems\" name=\"dup &lt;id&gt;\"",
+        contains (&w.text) "<testcase classname=\"coverage\" name=\"handler b\"",
+        is_true (w.text.ends_with "</testsuites>\n"),
+      ]))
+    ]),
+    scenario "file-filtered" "a filtered run's model suite is empty" ([
+      having "one result of each outcome, over handlers a and b" (\w -> measured (with_mixed w) (&["a", "b"])),
+      when "the JUnit file of a filtered run is written" (\w -> W { text = junit (&Vec::new ()) (&w.results) (&cov (&w)) false, ...w }),
+      then "the model suite has no test" (\w -> contains (&w.text) "<testsuite name=\"model\" tests=\"0\"")
+    ]),
+  ]),
+])

@@ -23,26 +23,34 @@ import crate::model::{Model, animation, cli, event, handler, in_states, model_of
 import crate::suite::{Suite, suite}
 import crate::tree::{Action, Feature, Query, advance, attr, click, contains, dump, equals, exit_code, feature, given_act, given_fixture, hidden, hit, hit_in, inject, key, output, rule, run_cli, scenario, text, then, then_frame, visible, when, when_all, when_in}
 
--- How long the panel takes to slide open, and how long after a change it saves.
+-- | How long the panel takes to slide open, and how long after a change it saves.
 pub const SLIDE_MS : u64 = 200
+-- | How long after a change the app saves it.
 pub const SAVE_MS : u64 = 1000
 
 const UNIT : () = ()
 
+-- | The demo app's state.
 @derive Debug Clone PartialEq Default
 pub data App
+  -- | The count #count shows.
   pub count      i64
+  -- | Whether the panel is open.
   pub open       bool
-  -- Milliseconds since the panel opened (the slide's clock).
+  -- | Milliseconds since the panel opened (the slide's clock).
   pub opened_for u64
-  -- Milliseconds since the last unsaved change, if there is one.
+  -- | Milliseconds since the last unsaved change, if there is one.
   pub dirty_for  (Option u64)
+  -- | Whether the last change is saved (#status shows `saved`).
   pub saved      bool
+  -- | The last CLI call's output.
   pub output     String
+  -- | The last CLI call's exit code.
   pub exit       i32
+  -- | Whether the app is running (between `start` and `stop`).
   pub running    bool
 
--- The app on a fixture: `default` (count 0) or `busy` (count 5).
+-- | The app on a fixture: `default` (count 0) or `busy` (count 5).
 pub boot : &str -> Result App String
 boot fixture =
   | fixture == "default" = Ok $ App::default ()
@@ -59,7 +67,7 @@ changed a = App {
   ...a
 }
 
--- What an act does to the app.
+-- | What an act does to the app.
 pub apply : App -> &Action -> Result App String
 apply a act =
   | !a.running                              = Err "the app is not running".to_string ()
@@ -111,7 +119,7 @@ ran a args =
     ...a
   }
 
--- The clock moves on: the slide advances, and a change old enough is saved.
+-- | The clock moves on: the slide advances, and a change old enough is saved.
 pub tick : App -> u64 -> App
 tick a ms =
   opened_for = (a.opened_for + ms).min SLIDE_MS
@@ -128,7 +136,7 @@ tick a ms =
     ...a
   }
 
--- The slide's progress, as its keyframe: 0, 0.5 or 1 (or the closest below).
+-- | The slide's progress, as its keyframe: 0, 0.5 or 1 (or the closest below).
 pub frame : &App -> &'static str
 frame a =
   | a.opened_for >= SLIDE_MS     = "1"
@@ -151,13 +159,14 @@ status_of a =
   | a.saved = "saved"
   | _       = ""
 
--- The document.
+-- | The document.
 pub document : &App -> Vec Node
 document a =
   status = status_of a
   slide = [("data-anim".to_string (), "panel-slide:{frame a}")].to_vec ()
   [node "inc" "button" "+" true (Vec::new ()), node "count" "span" (&"{a.count}") true (Vec::new ()), node "panel" "div" "" a.open slide, node "status" "span" status true (Vec::new ())].to_vec ()
 
+-- | What a query answers, from the app as it is; a stopped app answers nothing.
 pub answer : &App -> &Query -> Result Answer String
 answer a q =
   | !a.running         = Err "the app is not running".to_string ()
@@ -174,8 +183,9 @@ answer a q =
     })
   | _                  = Err "the demo app has no graph".to_string ()
 
--- The in-memory driver: one app behind a lock.
+-- | The in-memory driver: one app behind a lock.
 pub data DemoDriver
+  -- | The app, shared with the effects that act on it.
   pub app (Arc (Mutex App))
 
 -- One step of the app under the lock: Err leaves it as it was.
@@ -238,7 +248,7 @@ answered r =
   | r is Ok a  = succeed a
   | r is Err e = fail $ driver_error (&e)
 
--- A fresh app per scenario, four at once.
+-- | A fresh app per scenario, four at once.
 pub data DemoFactory = DemoFactory
 
 instance DriverFactory DemoFactory
@@ -252,11 +262,13 @@ instance DriverFactory DemoFactory
   parallel : &Self -> usize
   parallel it = 4
 
+-- | The demo's drivers: a fresh app per scenario.
 pub drivers : Drivers
 drivers = Drivers {
   inner = Arc::new DemoFactory,
 }
 
+-- | The demo's interaction model: two handlers, an event, a timer, an animation, two commands.
 pub model : Model
 model =
   toggle = in_states (handler "panel.toggle" "src/demo.vlt:apply") (&["open", "closed"])
@@ -285,72 +297,17 @@ command_line =
   count = scenario "count" "count prints the count" ([given_fixture "busy", when "cli.count" (run_cli (&["count"])), then output (contains "5")].to_vec ())
   feature "cli" "The command line" ([rule "info" "It tells" ([version, count].to_vec ())].to_vec ())
 
+-- | The demo's features: the counter, the panel and the command line.
 pub features : Vec Feature
 features = [counter (), panel (), command_line ()].to_vec ()
 
+-- | The demo's changes: the counter, implemented, and the cap at nine, proposed.
 pub changes : Vec Change
 changes =
   first = adds (implemented "0001-counter" "The counter" "A count to show the runner on.") (&["counter/inc/once", "counter/inc/busy"])
   cap = adds (proposed "0002-cap" "The count stops at nine" "One digit is all the display has.") (&["counter/cap/nine"])
   [first, cap].to_vec ()
 
+-- | The demo suite, which the bare `vbdd` runs.
 pub demo_suite : Suite
 demo_suite = suite (model ()) (features ()) (changes ())
-
-@cfg test
-running : App
-running = App {
-  running = true,
-  ...App::default ()
-}
-
-@cfg test
-import crate::tree::{drag, graph, run_query}
-
-test "fixtures boot the app"
-  assert! \-> (boot "default").map (\a -> a.count) == Ok 0
-  assert! \-> (boot "busy").map (\a -> a.count) == Ok 5
-  assert! \-> boot "x" == Err ("no fixture x".to_string ())
-
-test "a stopped app takes no acts and answers no queries"
-  assert! \-> apply (App::default ()) (&click "#inc") == Err ("the app is not running".to_string ())
-  assert! \-> answer (&App::default ()) (&dump ()) == Err ("the app is not running".to_string ())
-  assert! \-> stopped (App::default ()) == Err ("stop: the app is not running".to_string ())
-
-test "acts change the app"
-  a = (apply (running ()) (&click "#inc")).unwrap ()
-  assert! \-> a.count == 1
-  assert! \-> a.dirty_for == Some 0
-  assert! \-> apply (running ()) (&click "#x") == Err ("no element #x".to_string ())
-  assert! \-> (apply (running ()) (&key "Escape")).map (\a -> a.open) == Ok true
-  assert! \-> apply (running ()) (&key "q") == Ok (running ())
-  assert! \-> apply (running ()) (&drag "#a" "#b") == Err ("the demo app cannot drag #a -> #b".to_string ())
-
-test "injected events set the count"
-  assert! \-> (apply (running ()) (&inject "{{\"set\":7}}")).map (\a -> a.count) == Ok 7
-  assert! \-> apply (running ()) (&inject "{{\"other\":7}}") == Err ("an event without set".to_string ())
-  assert! \-> apply (running ()) (&inject "nope") == Err ("not an event: nope".to_string ())
-
-test "the CLI answers --version, count, and usage"
-  v = (apply (running ()) (&run_cli (&["--version"]))).unwrap ()
-  assert! \-> (v.output, v.exit) == ("demo 1.0".to_string (), 0)
-  u = (apply (running ()) (&run_cli (&["what"]))).unwrap ()
-  assert! \-> u.exit == 2
-  r = (answer (&running ()) (&run_query (&["count"]))).unwrap ()
-  assert! \-> (r.text, r.exit) == ("0".to_string (), Some 0)
-  assert! \-> answer (&running ()) (&graph (&["x"])) == Err ("the demo app has no graph".to_string ())
-
-test "time saves a change and slides the panel"
-  a = (apply (running ()) (&click "#inc")).unwrap ()
-  assert! \-> !(tick (a.clone ()) 999).saved
-  saved = tick (tick a 999) 1
-  assert! \-> saved.saved
-  assert! \-> saved.dirty_for == None
-  assert! \-> frame (&tick (running ()) 99) == "0"
-  assert! \-> frame (&tick (running ()) 100) == "0.5"
-  assert! \-> frame (&tick (running ()) 500) == "1"
-  assert! \-> (tick (running ()) 500).opened_for == SLIDE_MS
-
-test "the demo suite is sound"
-  assert! \-> (crate::suite::problems (&demo_suite ())).is_empty ()
-  assert! \-> (drivers ()).inner.parallel () == 4

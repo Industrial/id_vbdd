@@ -1,0 +1,166 @@
+-- The command line's scenarios: the commands and options parse, bad command lines are refused
+-- with a reason, and each command, run on the demo suite with no disk, prints and writes what it
+-- should and passes or fails as it should.
+
+import id_effect::{Exit, Never, run_test}
+import super::{Command, Done, RunOptions, USAGE, change_new, defaults, execute, parse_args}
+import crate::driver::{Mode, runner_env}
+
+-- | What a command-line scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub parsed (Option (Result Command String))
+  pub done (Option Done)
+  pub changes (Option crate::suite::Suite)
+  pub flags (Vec String)
+
+args : &[&str] -> Vec String
+args xs = crate::model::strings xs
+
+done_of : Exit Done Never -> Done
+done_of exit = rust
+  match exit {
+      Exit::Success(d) => d,
+      Exit::Failure(c) => panic!("the command failed: {c:?}"),
+  }
+
+-- The words run as a command on the world's suite (the demo's, unless the world has one).
+exec : W -> &[&str] -> W
+exec w words =
+  s = suite_of (&w)
+  c = (parse_args (&args words)).unwrap ()
+  W { done = Some (done_of $ run_test $ (execute s c (Vec::new ())).provide_all (runner_env $ crate::demo::drivers ())), ...w }
+
+-- The world's suite, else the demo's.
+suite_of : &W -> crate::suite::Suite
+suite_of w
+  | w.changes.as_ref () is Some s = s.clone ()
+  | _                             = crate::demo::demo_suite ()
+
+parsed : W -> &[&str] -> W
+parsed w words = W { parsed = Some (parse_args (&args words)), ...w }
+
+-- What the command did; an empty, failed Done when it has not run.
+out : &W -> Done
+out w = (w.done.clone ()).unwrap_or (Done { out = String::new (), writes = Vec::new (), ok = false })
+
+-- The demo suite with one more timer, which no scenario covers.
+with_idle : W -> W
+with_idle w =
+  s = crate::demo::demo_suite ()
+  more = crate::suite::Suite { model = crate::model::model_of ([s.model.entries.clone (), Vec::from ([crate::model::timer "idle" "src/demo.vlt:tick"])].concat ()), ...s }
+  W { changes = Some more, ...w }
+
+-- The demo suite with a change naming a scenario that does not exist.
+with_broken_change : W -> W
+with_broken_change w =
+  s = crate::demo::demo_suite ()
+  broken = crate::suite::Suite { changes = Vec::from ([crate::change::adds (crate::change::proposed "0003-x" "X" "w") (&["no/such/one"])]), ...s }
+  W { changes = Some broken, ...w }
+
+-- The flags a text names: each `--word`, once, in order.
+flags_in : &str -> Vec String
+flags_in text = rust
+  let mut out: Vec<String> = Vec::new();
+  for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+      if word.len() > 2 && word.starts_with("--") && !out.iter().any(|w| w == word) {
+          out.push(word.to_string());
+      }
+  }
+  out
+
+-- The README, as the repository has it.
+readme : String
+readme = rust
+  std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap_or_default()
+
+-- | The command line's scenarios.
+pub suite : Suite W
+suite = feature "cli" "The command line" ([
+  rule "parse" "the commands and options parse" ([
+    outline "commands" "each command line is its command" ([
+      (Vec::new (), Command::Help),
+      (Vec::from (["--help"]), Command::Help),
+      (Vec::from (["run", "-h"]), Command::Help),
+      (Vec::from (["run"]), Command::Run (defaults ())),
+      (Vec::from (["coverage"]), Command::Cover (defaults ())),
+      (Vec::from (["tree"]), Command::Tree),
+      (Vec::from (["change", "status"]), Command::ChangeStatus),
+      (Vec::from (["change", "new", "reset", "--changes", "spec/changes"]), Command::ChangeNew ("spec/changes".to_string ()) ("reset".to_string ())),
+      (Vec::from (["change", "new", "x"]), Command::ChangeNew ("changes".to_string ()) ("x".to_string ())),
+      (Vec::from (["run", "--filter", "a/b", "--mode", "window", "--jobs", "3", "--junit", "out.xml"]), Command::Run (RunOptions { filter = "a/b".to_string (), mode = Mode::Window, jobs = 3, junit = "out.xml".to_string () })),
+    ]) (\row -> [
+      when "the words are parsed" (move \w -> parsed w (&row.0)),
+      then "it is the row's command" (move \w -> eq (w.parsed.clone ()) (Some (Ok (row.1.clone ()))))
+    ]),
+    outline "refused" "bad command lines are refused, saying why" ([
+      (Vec::from (["run", "--mode", "tty"]), "--mode tty: headless or window"),
+      (Vec::from (["run", "--jobs", "many"]), "--jobs many: not a number"),
+      (Vec::from (["run", "--filter"]), "--filter needs a value"),
+      (Vec::from (["run", "--fast"]), "unknown option --fast"),
+      (Vec::from (["walk"]), "unknown command: walk"),
+      (Vec::from (["change", "new", "Bad Slug"]), "change new Bad Slug: a slug is lowercase letters, digits and dashes"),
+    ]) (\row -> [
+      when "the words are parsed" (move \w -> parsed w (&row.0)),
+      then "it is refused with the row's reason" (move \w -> eq (w.parsed.clone ()) (Some (Err (row.1.to_string ()))))
+    ]),
+  ]),
+  rule "print" "help and tree print, and pass" ([
+    scenario "help" "help prints the usage" ([
+      when "help runs" (\w -> exec w (&["help"])),
+      then "it passes and starts with the usage" (\w -> all ([is_true ((out w).ok), is_true (((out w).out).starts_with "usage: vbdd run")]))
+    ]),
+    scenario "tree" "tree prints the outline and writes nothing" ([
+      when "tree runs" (\w -> exec w (&["tree"])),
+      then "it passes, starts with the first feature and writes nothing" (\w -> all ([is_true ((out w).ok), is_true (((out w).out).starts_with "counter  The counter\n"), len (&((out w).writes)) 0]))
+    ]),
+    scenario "readme" "every flag --help names is in the README" ([
+      when "the flags of --help that the README does not name are listed" (\w -> W { flags = ((flags_in USAGE).into_iter ().filter (\f -> !(readme ()).contains (f.as_str ()))).collect (), ...w }),
+      then "there are none, of the fourteen" (\w -> all ([eq (w.flags.clone ()) (Vec::new ()), len (&flags_in USAGE) 14]))
+    ]),
+    scenario "tools" "convert, lint and mutants are not run here" ([
+      when "convert is executed without the disk" (\w -> W { done = Some (done_of $ run_test $ (execute (crate::demo::demo_suite ()) (Command::Convert (args (&["src/a.vlt"]))) (Vec::new ())).provide_all (runner_env $ crate::demo::drivers ())), ...w }),
+      then "it fails, saying live.vlt runs them" (\w -> all ([is_false ((out w).ok), contains (&((out w).out)) "live.vlt runs them"]))
+    ]),
+  ]),
+  rule "run" "run and coverage on the demo suite" ([
+    scenario "run" "run: every demo scenario is fine, and its coverage is whole" ([
+      when "run writes its JUnit file to j.xml" (\w -> exec w (&["run", "--junit", "j.xml"])),
+      then "the expected failure and the summary are printed" (\w -> all ([contains (&((out w).out)) "XFAIL  counter/cap/nine", contains (&((out w).out)) "10 scenarios: 9 passed, 0 failed, 1 expected-fail, 0 unexpected pass\n"])),
+      then "j.xml is written with the scenarios" (\w -> all ([len (&((out w).writes)) 1, eq (((out w).writes)[0].0.as_str ()) "j.xml", contains (&((out w).writes)[0].1) "<testsuite name=\"scenarios\" tests=\"10\" failures=\"0\" skipped=\"1\""])),
+      then "it passes, ending with ok" (\w -> all ([is_true ((out w).ok), is_true (((out w).out).ends_with "ok\n")]))
+    ]),
+    scenario "filtered" "a filtered run does not count coverage" ([
+      when "run takes only the panel" (\w -> exec w (&["run", "--filter", "panel"])),
+      then "it passes, coverage not counted" (\w -> all ([is_true ((out w).ok), contains (&((out w).out)) "coverage: not counted (a filtered run)\n"]))
+    ]),
+    scenario "coverage" "coverage: the model's coverage" ([
+      when "coverage runs two at a time" (\w -> exec w (&["coverage", "--jobs", "2"])),
+      then "it passes at 100%" (\w -> all ([is_true ((out w).ok), is_true (((out w).out).starts_with "coverage: 11/11  100.0%\n")]))
+    ]),
+    scenario "gaps" "coverage counts the whole tree even with a filter, and lists the gaps" ([
+      having "the demo with a timer nothing covers" with_idle,
+      when "coverage runs with a filter" (\w -> exec w (&["coverage", "--filter", "panel"])),
+      then "it fails, 11 of 12, naming the timer" (\w -> all ([is_false ((out w).ok), contains (&((out w).out)) "coverage: 11/12  91.6%\n", is_true (((out w).out).ends_with "gaps: 1\nnot covered: timer idle\n")]))
+    ]),
+  ]),
+  rule "change" "change status and change new" ([
+    scenario "status" "change status lists the changes" ([
+      when "change status runs" (\w -> exec w (&["change", "status"])),
+      then "it passes, starting with the first change" (\w -> all ([is_true ((out w).ok), is_true (((out w).out).starts_with "0001-counter  implemented  The counter\n")]))
+    ]),
+    scenario "status-broken" "change status fails on a broken change" ([
+      having "the demo with a change naming a missing scenario" with_broken_change,
+      when "change status runs" (\w -> exec w (&["change", "status"])),
+      then "it fails, naming the problem" (\w -> all ([is_false ((out w).ok), is_true (((out w).out).ends_with "problem: change 0003-x: names the scenario no/such/one, which does not exist\n")]))
+    ]),
+    scenario "new" "change new writes the next change file" ([
+      when "a change is made after 0001 and 0002" (\w -> W { done = Some (change_new "changes" "reset" (&args (&["0001-a.vlt", "0002-b.vlt"]))), ...w }),
+      then "it passes and writes 0003, proposed" (\w -> all ([is_true ((out w).ok), eq (((out w).writes)[0].0.as_str ()) "changes/0003-reset.vlt", contains (&((out w).writes)[0].1) "proposed \"0003-reset\""]))
+    ]),
+    scenario "new-first" "the first change is 0001" ([
+      when "change new runs with no change files" (\w -> exec w (&["change", "new", "first"])),
+      then "it writes 0001" (\w -> eq (((out w).writes)[0].0.as_str ()) "changes/0001-first.vlt")
+    ]),
+  ]),
+])

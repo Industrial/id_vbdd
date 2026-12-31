@@ -1,0 +1,106 @@
+-- Change files' scenarios: changes carry their status and scenario lists, pending ones make
+-- their scenarios expected-fail, ids and file names follow the `NNNN-slug` rule, and the status
+-- report says where each named scenario stands.
+
+import super::{Change, Status, accepted, adds, expecting_failure, implemented, modifies, next_id, number_of, proposed, removes, status_name, status_report, template, valid_slug}
+
+-- | What a change scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub changes (Vec Change)
+  pub names (Vec String)
+  pub text String
+  pub found (Vec (Option String))
+  pub flag bool
+  pub number (Option u32)
+
+ids : &[&str] -> Vec String
+ids xs = crate::model::strings xs
+
+-- Two pending changes and an implemented one, each naming one scenario.
+three : Vec Change
+three = Vec::from ([adds (proposed "0001-a" "A" "w") (&["f/r/a"]), modifies (accepted "0002-b" "B" "w") (&["f/r/b"]), adds (implemented "0003-c" "C" "w") (&["f/r/c"])])
+
+-- A pending change and an implemented one, naming scenarios that exist and some that do not.
+reported : Vec Change
+reported = Vec::from ([removes (adds (proposed "0001-a" "A" "w") (&["f/r/a", "f/r/gone"])) (&["f/r/old", "f/r/never"]), removes (modifies (implemented "0002-b" "B" "w") (&["f/r/b"])) (&["f/r/old", "f/r/x"])])
+
+expected_report : &'static str
+expected_report = "0001-a  proposed  A\n  adds f/r/a  (expected-fail)\n  adds f/r/gone  (missing: no such scenario)\n  removes f/r/old  (still runs until implemented)\n  removes f/r/never  (missing: a pending removal names a scenario that does not exist)\n0002-b  implemented  B\n  modifies f/r/b  (must pass)\n  removes f/r/old  (still present: must be gone)\n  removes f/r/x  (removed)\n"
+
+-- | Change files' scenarios.
+pub suite : Suite W
+suite = feature "change" "Change files and their expected-fail scenarios" ([
+  rule "build" "a change carries its status and its scenario lists" ([
+    scenario "lists" "adds, modifies and removes fill their own lists" ([
+      when "an accepted change adds, modifies and removes one scenario each" (\w -> W { changes = Vec::from ([removes (modifies (adds (accepted "0002-x" "X" "why") (&["a/b/c"])) (&["a/b/d"])) (&["a/b/e"])]), ...w }),
+      then "each list holds its scenario, and the status is accepted" (\w -> all ([
+        eq w.changes[0].status Status::Accepted,
+        eq (w.changes[0].adds.clone ()) (ids (&["a/b/c"])),
+        eq (w.changes[0].modifies.clone ()) (ids (&["a/b/d"])),
+        eq (w.changes[0].removes.clone ()) (ids (&["a/b/e"])),
+      ]))
+    ]),
+    scenario "statuses" "each constructor sets its status, and each status has its name" ([
+      when "a proposed and an implemented change are made" (\w -> W { changes = Vec::from ([proposed "1" "t" "w", implemented "1" "t" "w"]), ...w }),
+      then "they are proposed and implemented" (\w -> all ([eq w.changes[0].status Status::Proposed, eq w.changes[1].status Status::Implemented])),
+      then "the statuses are named as change files spell them" (\_ -> eq ([status_name Status::Proposed, status_name Status::Accepted, status_name Status::Implemented]) (["proposed", "accepted", "implemented"]))
+    ]),
+  ]),
+  rule "pending" "pending changes make their added and modified scenarios expected-fail" ([
+    scenario "expecting" "a proposed add and an accepted modify expect failure; implemented and unnamed do not" ([
+      having "a proposed, an accepted and an implemented change" (\w -> W { changes = three (), ...w }),
+      when "each scenario is looked up" (\w -> W { found = (["f/r/a", "f/r/b", "f/r/c", "f/r/z"].iter ().map (\id -> expecting_failure (&w.changes) id)).collect (), ...w }),
+      then "a and b name their change, c and z none" (\w -> eq (w.found.clone ()) (Vec::from ([Some ("0001-a".to_string ()), Some ("0002-b".to_string ()), None, None])))
+    ]),
+  ]),
+  rule "names" "slugs, file numbers and the next id" ([
+    outline "slug" "a slug is lowercase words with dashes" ([
+      ("reset-counter2", true),
+      ("", false),
+      ("-x", false),
+      ("Reset", false),
+      ("a b", false),
+    ]) (\row -> [
+      when "the slug is checked" (move \w -> W { flag = valid_slug row.0, ...w }),
+      then "it is the row's answer" (move \w -> eq w.flag row.1)
+    ]),
+    outline "number" "a change number comes from a NNNN-slug.vlt file name" ([
+      ("0007-reset.vlt", Some 7),
+      ("007-reset.vlt", None),
+      ("0007reset.vlt", None),
+      ("0007-reset.txt", None),
+      ("README.md", None),
+    ]) (\row -> [
+      when "the name is read" (move \w -> W { number = number_of row.0, ...w }),
+      then "it is the row's number" (move \w -> eq w.number row.1)
+    ]),
+    outline "next" "the next id is one past the highest" ([
+      (Vec::from (["0001-a.vlt", "0009-b.vlt", "notes.md"]), "c", "0010-c"),
+      (Vec::new (), "first", "0001-first"),
+    ]) (\row -> [
+      having "the row's files" (move \w -> W { names = ids (&row.0), ...w }),
+      when "the next id is taken" (move \w -> W { text = next_id (&w.names) row.1, ...w }),
+      then "it is the row's" (move \w -> eq (w.text.as_str ()) row.2)
+    ]),
+  ]),
+  rule "files" "the template and the status report" ([
+    scenario "template" "the template is a proposed change that adds a scenario" ([
+      when "a template is written for 0004-reset" (\w -> W { text = template "0004-reset" "reset", ...w }),
+      then "it is proposed, imports what it uses and names a scenario" (\w -> all ([
+        contains (&w.text) "change = adds (proposed \"0004-reset\" \"reset\"",
+        contains (&w.text) "import id_vbdd::change::{{Change, adds, proposed}}",
+        contains (&w.text) "(&[\"feature/rule/reset\"])",
+      ]))
+    ]),
+    scenario "report" "the status report says where each named scenario stands" ([
+      having "a pending and an implemented change" (\w -> W { changes = reported (), ...w }),
+      when "the report is written against the scenarios that exist" (\w -> W { text = status_report (&w.changes) (&ids (&["f/r/a", "f/r/b", "f/r/old"])), ...w }),
+      then "each scenario's standing is said" (\w -> eq (w.text.as_str ()) (expected_report ()))
+    ]),
+    scenario "no-changes" "with no changes the report says so" ([
+      when "the report is written for no changes" (\w -> W { text = status_report (&Vec::new ()) (&ids (&["f/r/a"])), ...w }),
+      then "it says no changes" (\w -> eq (w.text.as_str ()) "no changes\n")
+    ]),
+  ]),
+])

@@ -11,8 +11,11 @@ pub type Files = BTreeMap String String
 
 -- | What `vbdd mutants` does to the world: read and write a file, run the command.
 pub class Workspace
+  -- | A file's text.
   read : &Self -> String -> Effect String String
+  -- | A file written with this text.
   write : &Self -> String -> String -> Effect () String
+  -- | A command run: its exit code and its output.
   run : &Self -> String -> Effect (i32, String) String
 
 -- | A workspace, as the capability `mutants` needs.

@@ -1,0 +1,257 @@
+-- The runner's scenarios: the demo suite passes with its proposed change's scenario failing as
+-- expected; results carry where a scenario sits; failing thens, driver errors, unknown fixtures,
+-- factories that cannot open and drivers that cannot stop fail a scenario; the verdict follows
+-- the change's expectation; a then is asked again while the factory's patience lasts. Stub
+-- drivers here fail where the demo cannot. The e2e tree's builders are named by path.
+
+import std::sync::{Arc, Mutex}
+import id_effect::{Effect, Exit, Never, fail, run_test, succeed}
+import super::{Dyn, Outcome, ScenarioResult, fine, judge, run_all, run_with, session, width}
+import crate::change::{Change, adds, proposed}
+import crate::demo::{App, DemoDriver}
+import crate::driver::{Answer, Drive, Driver, DriverError, DriverFactory, Drivers, Fixture, Mode, driver_error, runner_env}
+import crate::suite::plan
+import crate::tree::{Action, Feature, Query, Step, click, dump, given_fixture, snapshot, text}
+
+-- | What a runner scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub steps (Vec Step)
+  pub changes (Vec Change)
+  pub results (Vec ScenarioResult)
+  pub outcome (Option Outcome)
+  pub flags (Vec bool)
+  pub numbers (Vec u64)
+  pub flag bool
+
+const UNIT : () = ()
+
+results_of : Exit (Vec ScenarioResult) Never -> Vec ScenarioResult
+results_of exit = rust
+  match exit {
+      Exit::Success(v) => v,
+      Exit::Failure(c) => panic!("the run failed: {c:?}"),
+  }
+
+-- A driver whose stop fails, and a factory that hands it out (or fails to open).
+data StubbornDriver = StubbornDriver
+
+instance Driver StubbornDriver
+  start : &Self -> Fixture -> Effect () DriverError
+  start it _fixture = succeed UNIT
+  stop : &Self -> Effect () DriverError
+  stop it = fail $ driver_error "stuck"
+  act : &Self -> Action -> Effect () DriverError
+  act it _a = succeed UNIT
+  query : &Self -> Query -> Effect Answer DriverError
+  query it _q = succeed $ Answer::default ()
+  advance : &Self -> u64 -> Effect () DriverError
+  advance it _ms = succeed UNIT
+  snapshot : &Self -> String -> Effect () DriverError
+  snapshot it _path = succeed UNIT
+
+data StubFactory
+  opens bool
+
+instance DriverFactory StubFactory
+  open : &Self -> Effect Drive DriverError
+  open it =
+    | it.opens = succeed (Drive {
+      inner = Arc::new StubbornDriver,
+    })
+    | _        = fail $ driver_error "no display"
+  parallel : &Self -> usize
+  parallel it = 0
+
+stub : bool -> Drivers
+stub opens = Drivers {
+  inner = Arc::new (StubFactory {
+    opens,
+  }),
+}
+
+-- A driver whose app is slow: its n-th query answers "n", and the query before the first
+-- answer fails (the app is not up yet).
+data SlowDriver
+  asked (Arc (Mutex u64))
+
+instance Driver SlowDriver
+  start : &Self -> Fixture -> Effect () DriverError
+  start it _fixture = succeed UNIT
+  stop : &Self -> Effect () DriverError
+  stop it = succeed UNIT
+  act : &Self -> Action -> Effect () DriverError
+  act it _a = succeed UNIT
+  query : &Self -> Query -> Effect Answer DriverError
+  query it _q =
+    n = slow_count (&it.asked)
+    | n == 1 = fail $ driver_error "not up yet"
+    | _      = succeed $ crate::driver::text_answer (&"{n}")
+  advance : &Self -> u64 -> Effect () DriverError
+  advance it _ms = succeed UNIT
+  snapshot : &Self -> String -> Effect () DriverError
+  snapshot it _path = succeed UNIT
+
+slow_count : &Arc (Mutex u64) -> u64
+slow_count asked = rust
+  let mut n = asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+  *n += 1;
+  *n
+
+data SlowFactory
+  patience u64
+
+instance DriverFactory SlowFactory
+  open : &Self -> Effect Drive DriverError
+  open it = succeed (Drive {
+    inner = Arc::new (SlowDriver {
+      asked = Arc::new $ Mutex::new 0,
+    }),
+  })
+  parallel : &Self -> usize
+  parallel it = 1
+  patience : &Self -> u64
+  patience it = it.patience
+
+slow : u64 -> Drivers
+slow patience = Drivers {
+  inner = Arc::new (SlowFactory {
+    patience,
+  }),
+}
+
+-- Feature f, rule r, one scenario s of these steps.
+one : Vec Step -> Feature
+one steps = crate::tree::feature "f" "F" (Vec::from ([crate::tree::rule "r" "R" (Vec::from ([crate::tree::scenario "s" "S" steps]))]))
+
+-- The one scenario of the world's steps and changes, run on these drivers: its outcome.
+ran_on : W -> Drivers -> W
+ran_on w f =
+  s = crate::suite::suite (crate::demo::model ()) (Vec::from ([one (w.steps.clone ())])) (w.changes.clone ())
+  rs = results_of $ run_test $ run_with f Mode::Headless 0 (plan (&s) "")
+  W { outcome = Some (rs[0].outcome.clone ()), ...w }
+
+with_steps : W -> Vec Step -> W
+with_steps w steps = W { steps, ...w }
+
+failed : &W -> &str -> Check
+failed w why = eq (w.outcome.clone ()) (Some (Outcome::Failed (why.to_string ())))
+
+-- Two clicks and a then that wants 2, in one session on one demo driver: whether it ended well.
+one_session : W -> W
+one_session w =
+  d = Arc::new (DemoDriver { app = Arc::new $ Mutex::new $ App::default () }) : Dyn
+  fixture = Fixture { name = "default".to_string (), mode = Mode::Headless }
+  steps = Vec::from ([crate::tree::when "counter.inc" (click "#inc"), crate::tree::when "counter.inc" (click "#inc"), crate::tree::then (dump ()) (text "#count" "2")])
+  W { flag = no_failure (run_test $ session d fixture steps), ...w }
+
+no_failure : Exit (Option String) Never -> bool
+no_failure exit = rust
+  matches!(exit, Exit::Success(None))
+
+-- | The runner's scenarios.
+pub suite : Suite W
+suite = feature "runner" "The runner" ([
+  rule "demo" "the demo suite end to end" ([
+    scenario "demo" "the demo suite passes, its proposed change's scenario failing as expected" ([
+      when "the whole demo suite runs through the runner's environment" (\w -> W { results = results_of $ run_test $ (run_all Mode::Headless 0 (plan (&crate::demo::demo_suite ()) "")).provide_all (runner_env $ crate::demo::drivers ()), ...w }),
+      then "ten scenarios, nine passed" (\w -> all ([len (&w.results) 10, eq ((w.results.iter ().filter (\r -> r.outcome == Outcome::Passed)).count ()) 9])),
+      then "counter/cap/nine failed as its change expects" (\w -> all ([eq (w.results[4].id.as_str ()) "counter/cap/nine", eq (w.results[4].outcome.clone ()) (Outcome::ExpectedFail ("0002-cap".to_string ()) ("then dump: #count has text \"9\": expected #count to have text \"9\", got \"10\"".to_string ()))]))
+    ]),
+    scenario "placed" "results carry where the scenario sits and what it exercised" ([
+      when "one demo scenario runs in a window, one at a time" (\w -> W { results = results_of $ run_test $ run_with (crate::demo::drivers ()) Mode::Window 1 (plan (&crate::demo::demo_suite ()) "counter/inc/once"), ...w }),
+      then "its feature, rule, title and hits" (\w -> all ([
+        len (&w.results) 1,
+        eq (w.results[0].feature.as_str ()) "counter",
+        eq (w.results[0].rule.as_str ()) "inc",
+        eq (w.results[0].title.as_str ()) "One click shows 1",
+        eq (w.results[0].hits.clone ()) (Vec::from ([crate::tree::hit "counter.inc"])),
+      ]))
+    ]),
+  ]),
+  rule "failures" "what fails a scenario" ([
+    scenario "then" "a failing then fails a scenario that must pass" ([
+      having "a click and a then that wants 2" (\w -> with_steps w (Vec::from ([crate::tree::when "counter.inc" (click "#inc"), crate::tree::then (dump ()) (text "#count" "2")]))),
+      when "it runs on the demo" (\w -> ran_on w (crate::demo::drivers ())),
+      then "it failed at the then, saying what it saw" (\w -> failed w "then dump: #count has text \"2\": expected #count to have text \"2\", got \"1\"")
+    ]),
+    scenario "unexpected" "a scenario of a pending change that passes is an unexpected pass" ([
+      having "a click, of a proposed change" (\w -> W { changes = Vec::from ([adds (proposed "0009-x" "X" "w") (&["f/r/s"])]), ...with_steps w (Vec::from ([crate::tree::when "counter.inc" (click "#inc")])) }),
+      when "it runs on the demo" (\w -> ran_on w (crate::demo::drivers ())),
+      then "it is an unexpected pass" (\w -> eq (w.outcome.clone ()) (Some (Outcome::UnexpectedPass ("0009-x".to_string ()))))
+    ]),
+    outline_named "driver-error" "a driver error fails the step that met it" ([
+      ("act", (crate::tree::when "counter.inc" (click "#nope"), "when click #nope  [counter.inc]: no element #nope")),
+      ("setup", (crate::tree::given_act (snapshot "/x.png"), "given snapshot /x.png: the demo app has no pixels to write to /x.png")),
+      ("query", (crate::tree::then (crate::tree::graph (&["x"])) (text "#a" "b"), "then graph x: #a has text \"b\": the demo app has no graph")),
+      ("fixture", (given_fixture "nope", "start: no fixture nope")),
+    ]) (\row -> [
+      having "the row's step" (move \w -> with_steps w (Vec::from ([row.0.clone ()]))),
+      when "it runs on the demo" (\w -> ran_on w (crate::demo::drivers ())),
+      then "it failed with the row's words" (move \w -> failed w row.1)
+    ]),
+    scenario "no-open" "a factory that cannot open fails the scenario" ([
+      when "a scenario runs on a factory that cannot open" (\w -> ran_on w (stub false)),
+      then "it failed at open" (\w -> failed w "open: no display")
+    ]),
+    scenario "stop-after-step" "a driver that cannot stop does not hide the step that failed first" ([
+      having "a then that cannot hold" (\w -> with_steps w (Vec::from ([crate::tree::then (dump ()) (text "#a" "b")]))),
+      when "it runs on a driver that cannot stop" (\w -> ran_on w (stub true)),
+      then "it failed at the then" (\w -> failed w "then dump: #a has text \"b\": expected #a to have text \"b\", found no such node")
+    ]),
+    scenario "stop" "a driver that cannot stop fails the scenario" ([
+      when "no steps run on a driver that cannot stop" (\w -> ran_on w (stub true)),
+      then "it failed at stop" (\w -> failed w "stop: stuck")
+    ]),
+  ]),
+  rule "verdict" "the expectation and the failure decide" ([
+    outline_named "judge" "the verdict" ([
+      ("pass", ((None, None), Outcome::Passed)),
+      ("fail", ((None, Some "x"), Outcome::Failed ("x".to_string ()))),
+      ("unexpected", ((Some "c", None), Outcome::UnexpectedPass ("c".to_string ()))),
+      ("expected", ((Some "c", Some "x"), Outcome::ExpectedFail ("c".to_string ()) ("x".to_string ()))),
+    ]) (\row -> [
+      when "the run is judged" (move \w -> W { outcome = Some (judge (&(row.0).0.map (\s -> s.to_string ())) ((row.0).1.map (\s -> s.to_string ()))), ...w }),
+      then "it is the row's" (move \w -> eq (w.outcome.clone ()) (Some (row.1.clone ())))
+    ]),
+    scenario "fine" "a pass and an expected failure are fine, the rest not" ([
+      when "each outcome is looked at" (\w -> W { flags = Vec::from ([fine (&Outcome::Passed), fine (&Outcome::ExpectedFail ("c".to_string ()) ("x".to_string ())), fine (&Outcome::Failed ("x".to_string ())), fine (&Outcome::UnexpectedPass ("c".to_string ()))]), ...w }),
+      then "fine, fine, not, not" (\w -> eq (w.flags.clone ()) (Vec::from ([true, true, false, false])))
+    ]),
+    outline "width" "the width is --jobs, else the factory's, at least one" ([
+      ((3, 8), 3),
+      ((0, 8), 8),
+      ((0, 0), 1),
+    ]) (\row -> [
+      when "the width is worked out" (move \w -> W { numbers = Vec::from ([(u64::try_from (width (row.0).0 (row.0).1)).unwrap ()]), ...w }),
+      then "it is the row's" (move \w -> eq (w.numbers.clone ()) (Vec::from ([row.1])))
+    ]),
+  ]),
+  rule "session" "one driver's session" ([
+    scenario "in-order" "steps run on one driver in order" ([
+      when "two clicks and a then that wants 2 run on one demo driver" one_session,
+      then "the session ends with no failure" (\w -> is_true w.flag)
+    ]),
+  ]),
+  rule "patience" "a then is asked again while the factory's patience lasts" ([
+    scenario "default" "a factory asks once unless it says otherwise" ([
+      when "the factories' patience is asked" (\w -> W { numbers = Vec::from ([(crate::demo::drivers ()).inner.patience (), (stub true).inner.patience (), (slow 250).inner.patience ()]), ...w }),
+      then "0, 0 and the slow one's 250" (\w -> eq (w.numbers.clone ()) (Vec::from ([0, 0, 250])))
+    ]),
+    scenario "again" "a then is asked again while the factory's patience lasts" ([
+      having "a then that wants 4" (\w -> with_steps w (Vec::from ([crate::tree::then (dump ()) (crate::tree::contains "4")]))),
+      when "it runs on a slow app with a second's patience" (\w -> ran_on w (slow 1000)),
+      then "it passed" (\w -> eq (w.outcome.clone ()) (Some Outcome::Passed))
+    ]),
+    scenario "once" "without patience a then is asked once" ([
+      having "a then that wants 4" (\w -> with_steps w (Vec::from ([crate::tree::then (dump ()) (crate::tree::contains "4")]))),
+      when "it runs on a slow app with no patience" (\w -> ran_on w (slow 0)),
+      then "it failed: the app was not up" (\w -> failed w "then dump: contains \"4\": not up yet")
+    ]),
+    scenario "last" "when the patience runs out, the last answer decides" ([
+      having "a then that wants 99" (\w -> with_steps w (Vec::from ([crate::tree::then (dump ()) (crate::tree::contains "99")]))),
+      when "it runs on a slow app with 250 ms of patience" (\w -> ran_on w (slow 250)),
+      then "it failed on the last answer" (\w -> failed w "then dump: contains \"99\": expected the text to contain \"99\", got \"4\"")
+    ]),
+  ]),
+])

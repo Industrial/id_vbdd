@@ -451,9 +451,3 @@ check suite =
   report = verdict.unwrap_or_else (\r -> panic! ("{r}"))
   print! ("{report}")
   ()
-
-test "a failing suite fails check: the negative control the scenarios cannot give themselves"
-  s = feature "neg" "negative" ([scenario "no" "fails" ([then "never" (\_ : &u8 -> fail "no")])])
-  assert! \-> (run (&s) None)[0].failure == Some ("then never: no".to_string ())
-  assert! \-> (catch_unwind (AssertUnwindSafe (\-> check (&s)))).is_err ()
-  assert! \-> (check_with (&s) None None).is_err ()

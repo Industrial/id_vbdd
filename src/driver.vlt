@@ -15,73 +15,96 @@ import id_effect::{Effect, HCons, HNil, caps}
 
 import crate::tree::{Action, Expect, Query}
 
--- How the app shows itself: rendered without a window (the default under the
--- driver; time moves only on `advance`), or in its real window.
+-- | How the app shows itself: rendered without a window (the default under the
+-- | driver; time moves only on `advance`), or in its real window.
 @derive Debug Clone Copy PartialEq Eq
 pub data Mode
+  -- | Rendered without a window; time moves only on `advance`.
   = Headless
+  -- | In the app's real window.
   | Window
 
+-- | The mode's name, as `--mode` spells it.
 pub mode_name : Mode -> &'static str
 mode_name m =
   | m is Mode::Headless = "headless"
   | m is Mode::Window   = "window"
 
+-- | The mode `--mode` names, if any.
 pub mode_of : &str -> Option Mode
 mode_of s =
   | s == "headless" = Some Mode::Headless
   | s == "window"   = Some Mode::Window
   | _               = None
 
--- What the app starts from: a named fixture, and the mode.
+-- | What the app starts from: a named fixture, and the mode.
 @derive Debug Clone PartialEq Eq
 pub data Fixture
+  -- | The fixture's name; "default" when a scenario names none.
   pub name String
+  -- | How the app shows itself.
   pub mode Mode
 
--- Why the driver could not do what was asked: the app is gone, the selector
--- matched nothing, the protocol broke. The scenario fails with it.
+-- | Why the driver could not do what was asked: the app is gone, the selector
+-- | matched nothing, the protocol broke. The scenario fails with it.
 @derive Debug Clone PartialEq Eq
 pub newtype DriverError = DriverError
+  -- | What went wrong.
   pub message String
 
 instance std::fmt::Display DriverError
   fmt : &Self -> &mut std::fmt::Formatter<'_> -> std::fmt::Result
   fmt it f = write! \-> f \-> "{it.message}"
 
+-- | A driver error with this message.
 pub driver_error : &str -> DriverError
 driver_error m = DriverError {
   message = m.to_string (),
 }
 
--- A node's box: x, y, width, height.
+-- | A node's box: x, y, width, height.
 @derive Debug Clone Copy PartialEq Default
 pub data Rect
+  -- | Left edge.
   pub x f64
+  -- | Top edge.
   pub y f64
+  -- | Width.
   pub w f64
+  -- | Height.
   pub h f64
 
--- One node of the document dump: `{id, tag, classes, text, box, visible}`,
--- and its data attributes (`data-anim` is how an animation shows its progress).
+-- | One node of the document dump: `{id, tag, classes, text, box, visible}`,
+-- | and its data attributes (`data-anim` is how an animation shows its progress).
 @derive Debug Clone PartialEq Default
 pub data Node
+  -- | The element's id, without `#`.
   pub id      String
+  -- | The tag name.
   pub tag     String
+  -- | The classes.
   pub classes (Vec String)
+  -- | The text.
   pub text    String
+  -- | The box.
   pub rect    Rect
+  -- | Whether it is shown.
   pub visible bool
+  -- | Its attributes, `data-*` among them, as (name, value).
   pub attrs   (Vec (String, String))
 
--- What a query answered: text (CLI output, graph facts as JSON lines, or the
--- dump's text), the nodes of a dump, and the exit code of the last CLI call.
+-- | What a query answered: text (CLI output, graph facts as JSON lines, or the
+-- | dump's text), the nodes of a dump, and the exit code of the last CLI call.
 @derive Debug Clone PartialEq Default
 pub data Answer
+  -- | The answer's text.
   pub text  String
+  -- | A dump's nodes; empty for other queries.
   pub nodes (Vec Node)
+  -- | The last CLI call's exit code, if there was one.
   pub exit  (Option i32)
 
+-- | An answer that is only text.
 pub text_answer : &str -> Answer
 text_answer t = Answer {
   text = t.to_string (),
@@ -89,7 +112,7 @@ text_answer t = Answer {
   exit = None,
 }
 
--- A dump's answer: its nodes, and their texts as its text.
+-- | A dump's answer: its nodes, and their texts as its text.
 pub nodes_answer : Vec Node -> Answer
 nodes_answer nodes =
   t = ((nodes.iter ().map (\n -> n.text.clone ())).filter (\s -> !s.is_empty ())).collect () : Vec String
@@ -99,52 +122,68 @@ nodes_answer nodes =
     exit = None,
   }
 
+-- | What a test can do to an app: each app implements it, the runner calls it.
 pub class Driver
+  -- | Starts the app from a fixture.
   start : &Self -> Fixture -> Effect () DriverError
+  -- | Stops the app.
   stop : &Self -> Effect () DriverError
+  -- | Acts on the app.
   act : &Self -> Action -> Effect () DriverError
+  -- | Asks the app.
   query : &Self -> Query -> Effect Answer DriverError
+  -- | Moves the app's injected clock on by this many milliseconds.
   advance : &Self -> u64 -> Effect () DriverError
+  -- | Writes the app's pixels to this path.
   snapshot : &Self -> String -> Effect () DriverError
 
--- One driver, as the capability a scenario's steps need.
+-- | One driver, as the capability a scenario's steps need.
 @derive Clone
 pub newtype Drive = Drive
+  -- | The implementation.
   pub inner (Arc (dyn Driver + Send + Sync))
 
--- Where drivers come from: a fresh one per scenario, how many may run at once,
--- and how long (ms) a failing `then` is asked again before it fails: an app
--- that changes on its own (a daemon, sources in real time) answers a little
--- after the act that caused it. 0 (the default) asks once.
+-- | Where drivers come from: a fresh one per scenario, how many may run at once,
+-- | and how long (ms) a failing `then` is asked again before it fails: an app
+-- | that changes on its own (a daemon, sources in real time) answers a little
+-- | after the act that caused it. 0 (the default) asks once.
 pub class DriverFactory
+  -- | A fresh driver, for one scenario.
   open : &Self -> Effect Drive DriverError
+  -- | How many drivers may run at once.
   parallel : &Self -> usize
+  -- | How long (ms) a failing `then` is asked again; 0 asks once.
   patience : &Self -> u64
   patience it = 0
 
+-- | The drivers, as the capability the runner needs.
 @derive Clone
 pub newtype Drivers = Drivers
+  -- | The implementation.
   pub inner (Arc (dyn DriverFactory + Send + Sync))
 
+-- | The environment the runner's effects need: the drivers.
 pub type RunnerEnv = caps!(Drivers)
 
+-- | The runner's environment over these drivers.
 pub runner_env : Drivers -> RunnerEnv
 runner_env d = HCons (Arc::new d) HNil
 
--- Whether a node matches a selector: `#id`, `.class`, or a tag name.
+-- | Whether a node matches a selector: `#id`, `.class`, or a tag name.
 pub matches_selector : &Node -> &str -> bool
 matches_selector n sel =
   | sel.strip_prefix '#' is Some id = n.id == id
   | sel.strip_prefix '.' is Some cs = (cs.split '.').all (\c -> n.classes.iter ().any (\k -> k == c))
   | _                               = n.tag == sel
 
+-- | The nodes that match a selector, in document order.
 pub select : &[Node] -> &str -> Vec Node
 select nodes sel = ((nodes.iter ().filter (\n -> matches_selector n sel)).cloned ()).collect ()
 
 attr_of : &Node -> &str -> Option String
 attr_of n name = (n.attrs.iter ().find (\kv -> kv.0 == name)).map (\kv -> kv.1.clone ())
 
--- Whether the answer satisfies the expectation; Err says what it saw instead.
+-- | Whether the answer satisfies the expectation; Err says what it saw instead.
 pub check : &Answer -> &Expect -> Result () String
 check a e =
   | e is Expect::Contains s =
@@ -196,92 +235,3 @@ check_attr nodes sel name v =
     | attr_of (&n) name == Some (v.to_string ()) = Ok ()
     | _                                      = Err "expected {sel} to have {name}={v | ?}, got {attr_of (&n) name | ?}"
   | _                        = Err "expected {sel} to have {name}={v | ?}, found no such node"
-
-@cfg test
-node : &str -> &str -> &[&str] -> &str -> bool -> Node
-node id tag classes text visible = Node {
-  id = id.to_string (),
-  tag = tag.to_string (),
-  classes = crate::model::strings classes,
-  text = text.to_string (),
-  rect = Rect::default (),
-  visible,
-  attrs = [("data-anim".to_string (), "open:0.5".to_string ())].to_vec (),
-}
-
-@cfg test
-doc : Answer
-doc = nodes_answer $ [node "count" "span" (&["num", "big"]) "3" true, node "panel" "div" (&["box"]) "" false, node "ok" "button" (&["box"]) "OK" true].to_vec ()
-
-@cfg test
-import crate::tree::{attr, contains, count, equals, exists, exit_code, hidden, lacks, missing, text, visible}
-
-test "modes have names and parse back"
-  assert! \-> mode_of (mode_name Mode::Headless) == Some Mode::Headless
-  assert! \-> mode_of (mode_name Mode::Window) == Some Mode::Window
-  assert! \-> mode_of "tty" == None
-
-test "driver errors display their message"
-  assert! \-> (driver_error "gone").to_string () == "gone"
-
-test "selectors match ids, classes and tags"
-  d = doc ()
-  assert! \-> (select (&d.nodes) "#count").len () == 1
-  assert! \-> (select (&d.nodes) ".box").len () == 2
-  assert! \-> (select (&d.nodes) "button").len () == 1
-  assert! \-> (select (&d.nodes) "#nope").is_empty ()
-
-test "a dump's text is its nodes' texts"
-  assert! \-> (doc ()).text == "3\nOK"
-
-test "text expectations"
-  d = doc ()
-  assert! \-> check (&d) (&contains "OK") == Ok ()
-  assert! \-> (check (&d) (&contains "KO")).is_err ()
-  assert! \-> check (&d) (&lacks "KO") == Ok ()
-  assert! \-> (check (&d) (&lacks "OK")).is_err ()
-  assert! \-> check (&text_answer " 3\nOK \n") (&equals "3\nOK") == Ok ()
-  assert! \-> (check (&d) (&equals "3")).is_err ()
-
-test "node expectations"
-  d = doc ()
-  assert! \-> check (&d) (&exists "#panel") == Ok ()
-  assert! \-> (check (&d) (&exists "#nope")).is_err ()
-  assert! \-> check (&d) (&missing "#nope") == Ok ()
-  assert! \-> check (&d) (&missing "#panel") == Err ("expected no node matching #panel, found 1".to_string ())
-  assert! \-> check (&d) (&visible "#ok") == Ok ()
-  assert! \-> (check (&d) (&visible "#panel")).is_err ()
-  assert! \-> check (&d) (&hidden "#panel") == Ok ()
-  assert! \-> check (&d) (&hidden "#nope") == Ok ()
-  assert! \-> (check (&d) (&hidden "#ok")).is_err ()
-  assert! \-> check (&d) (&count ".box" 2) == Ok ()
-  assert! \-> check (&d) (&count ".box" 3) == Err ("expected 3 nodes matching .box, found 2".to_string ())
-
-test "text and attribute expectations look at the first match"
-  d = doc ()
-  assert! \-> check (&d) (&text "#count" "3") == Ok ()
-  assert! \-> check (&d) (&text "#count" "4") == Err ("expected #count to have text \"4\", got \"3\"".to_string ())
-  assert! \-> (check (&d) (&text "#nope" "4")).is_err ()
-  assert! \-> check (&d) (&attr "#panel" "data-anim" "open:0.5") == Ok ()
-  assert! \-> (check (&d) (&attr "#panel" "data-anim" "open:1")).is_err ()
-  assert! \-> (check (&d) (&attr "#panel" "data-x" "1")).is_err ()
-  assert! \-> (check (&d) (&attr "#nope" "data-anim" "1")).is_err ()
-
-test "exit code expectations"
-  a = Answer {
-    exit = Some 2,
-    ...text_answer "usage"
-  }
-  assert! \-> check (&a) (&exit_code 2) == Ok ()
-  assert! \-> check (&a) (&exit_code 0) == Err ("expected exit code 0, got Some(2)".to_string ())
-
-test "a compound class selector needs every class"
-  d = doc ()
-  assert! \-> (select (&d.nodes) ".num.big").len () == 1
-  assert! \-> (select (&d.nodes) ".num.box").is_empty ()
-
-test "text checks prefer the first visible match"
-  hidden_first = nodes_answer $ [node "a" "b" (&["x"]) "hidden" false, node "c" "b" (&["x"]) "shown" true].to_vec ()
-  assert! \-> check (&hidden_first) (&text ".x" "shown") == Ok ()
-  none_shown = nodes_answer $ [node "a" "b" (&["x"]) "first" false].to_vec ()
-  assert! \-> check (&none_shown) (&text ".x" "first") == Ok ()

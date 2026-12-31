@@ -27,7 +27,8 @@ other's latest releases by [equilibrium](https://github.com/Industrial/equilibri
 | `src/lint.vlt` | `vbdd lint`: the forbidden forms of test, missing docs, dead specs |
 | `src/ports.vlt` | The `Workspace` capability `mutants` runs on (read, write, run) |
 | `src/mutants.vlt` | `vbdd mutants`: operators, the seeded draw, mutate-and-restore, the report; the in-memory workspace |
-| `spec/unit/*.vlt` | Scenarios, included by `module!` like an app's: `unit`, `convert`, `lint`, `mutants` |
+| `spec/unit/<m>.vlt` | Each module's scenarios (having / when / then), included in `m` by `module!` like an app's; they reach private items with `import super::{…}` |
+| `tests/negative.rs` | The negative control for `unit::check` (a failing suite fails it): the one libtest test, let off by `vbdd lint` in this crate only |
 | `fixtures/crate/`, `fixtures/e2e.sh` | A crate as an app has it, and the tools run on it (`devenv shell -- tools-e2e`) |
 | `src/lib.rs`, `src/main.rs` | `include!`s of the generated Rust, the `module!` macro, and the entry point |
 | `build.rs` | Compiles `src/*.vlt` (by feature) and `spec/unit/*.vlt` into `OUT_DIR` with `voltaic-driver` |
@@ -38,7 +39,9 @@ other's latest releases by [equilibrium](https://github.com/Industrial/equilibri
 Run everything through devenv; nothing else is assumed on PATH.
 
 ```sh
-devenv shell -- check       # fmt, clippy -D warnings, tests, cargo package
+devenv shell -- check       # fmt, clippy -D warnings (missing_docs too), tests, cargo package, lint
+devenv shell -- lint        # vbdd lint --docs on this repository
+devenv shell -- tools-e2e   # convert, lint and mutants on fixtures/crate
 devenv shell -- coverage    # cargo llvm-cov, then id_vcov check against coverage.toml
 devenv shell -- check-nix   # alejandra, nix flake check
 devenv test                 # both: the CI gate
@@ -60,8 +63,15 @@ in-memory implementation, not an exception. The value may only rise.
 - The interfaces in DESIGN §1–§2 of the BDD plan (model, tree, change files, the Driver capability, the
   `--test-driver` protocol) are shared with other repositories: change them only deliberately, and
   record why.
-- Unit coverage stays at 95% or more (`coverage.toml`). Behaviour changes need a test in the `.vlt` they
-  touch.
+- Every test is a scenario: a behaviour change gets one in `spec/unit/<m>.vlt` of the module it touches
+  (having / when / then; `outline` for tables). No `test` blocks, no `#[test]` (only `tests/negative.rs`),
+  no `raw` scenarios: `vbdd lint --docs` (in `check`, CI's `lint` job and the pre-commit hook) refuses them.
+- Every `pub` item, field and variant has a `-- |` doc comment (`vbdd lint --docs`, and rustc's
+  `missing_docs` under clippy `-D warnings`).
+- In a spec, the e2e tree's `feature`, `rule`, `scenario`, `when`, `then`, `outline`, `contains`, `lacks` and
+  `crate::suite::Suite` clash with the unit layer's names: call them by path (`crate::tree::scenario`), never
+  import them.
+- Unit coverage stays at 95% or more (`coverage.toml`), from the scenarios.
 - Voltaic and id_effect are pinned exactly (`=x.y.z`). `Cargo.lock` is committed and is what Nix builds
   from; never hand-edit it.
 - Commits are conventional (`feat:`, `fix:`, `chore:` …): equilibrium picks the next version from them.

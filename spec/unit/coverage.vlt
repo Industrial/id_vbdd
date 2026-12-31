@@ -1,0 +1,101 @@
+-- e2e coverage's scenarios: the targets of a model, what passing scenarios cover (expected
+-- failures cover nothing), the counts per kind, the percentage and the report.
+
+import super::{Coverage, KindCount, complete, coverage, coverage_report, percent, target_line, targets}
+import crate::model::{Kind, Model, animation, cli, handler, in_states, model_of}
+import crate::runner::{Outcome, ScenarioResult}
+import crate::tree::{Hit, Keyframe, hit, hit_in}
+
+-- | What a coverage scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub results (Vec ScenarioResult)
+  pub coverage (Option Coverage)
+  pub lines (Vec String)
+  pub text String
+
+result : Outcome -> Vec Hit -> Vec Keyframe -> ScenarioResult
+result outcome hits frames = ScenarioResult {
+  id = "f/r/s".to_string (),
+  feature = "f".to_string (),
+  rule = "r".to_string (),
+  title = "S".to_string (),
+  outcome,
+  millis = 0,
+  hits,
+  frames,
+}
+
+frame : &str -> &str -> Keyframe
+frame e f = Keyframe {
+  entry = e.to_string (),
+  frame = f.to_string (),
+}
+
+-- Two handlers (one in two states), an animation with two keyframes and a command: 7 targets.
+model : Model
+model =
+  toggle = in_states (handler "p.toggle" "s") (&["open", "closed"])
+  model_of (Vec::from ([handler "c.inc" "s", toggle, animation "p.slide" "s" (&["0", "1"]), cli "cli.x" "s"]))
+
+strings : &[&str] -> Vec String
+strings xs = crate::model::strings xs
+
+measured : W -> W
+measured w = W { coverage = Some (coverage (&model ()) (&w.results)), ...w }
+
+gap_lines : &W -> Vec String
+gap_lines w = ((w.coverage.iter ().flat_map (\c -> c.gaps.iter ())).map target_line).collect ()
+
+totals : &W -> Option (usize, usize)
+totals w = w.coverage.as_ref ().map (\c -> (c.covered, c.total))
+
+is_complete : &W -> bool
+is_complete w = w.coverage.as_ref ().is_some_and complete
+
+report_of : &W -> String
+report_of w = (w.coverage.as_ref ().map coverage_report).unwrap_or_default ()
+
+kind_count : Kind -> usize -> usize -> KindCount
+kind_count kind covered total = KindCount { kind, covered, total }
+
+-- | e2e coverage's scenarios.
+pub suite : Suite W
+suite = feature "coverage" "e2e coverage of the interaction model" ([
+  rule "targets" "what the model says must be exercised" ([
+    scenario "targets" "plain entries, each state, each keyframe" ([
+      when "the targets are listed" (\w -> W { lines = ((targets (&model ())).iter ().map target_line).collect (), ...w }),
+      then "each one reads as a report line" (\w -> eq (w.lines.clone ()) (strings (&["handler c.inc", "handler p.toggle@open", "handler p.toggle@closed", "animation p.slide", "animation p.slide keyframe 0", "animation p.slide keyframe 1", "cli cli.x"])))
+    ]),
+  ]),
+  rule "covered" "what passing scenarios cover" ([
+    scenario "only-passing" "only passing scenarios cover" ([
+      having "a passing scenario and an expected failure" (\w -> W { results = Vec::from ([result Outcome::Passed (Vec::from ([hit "c.inc", hit_in "p.toggle" "open", hit "p.slide"])) (Vec::from ([frame "p.slide" "0"])), result (Outcome::ExpectedFail ("c".to_string ()) ("x".to_string ())) (Vec::from ([hit "cli.x"])) (Vec::from ([frame "p.slide" "1"]))]), ...w }),
+      when "coverage is measured" measured,
+      then "4 of 7, not complete" (\w -> all ([eq (totals w) (Some ((4, 7))), is_false (is_complete w)])),
+      then "the expected failure's targets are gaps" (\w -> eq (gap_lines w) (strings (&["handler p.toggle@closed", "animation p.slide keyframe 1", "cli cli.x"]))),
+      then "each kind with targets is counted" (\w -> eq (w.coverage.as_ref ().map (\c -> c.kinds.clone ())) (Some (Vec::from ([kind_count Kind::Handler 2 3, kind_count Kind::Animation 2 3, kind_count Kind::Cli 0 1]))))
+    ]),
+    scenario "complete" "everything covered is complete" ([
+      having "a passing scenario that hits every target" (\w -> W { results = Vec::from ([result Outcome::Passed (Vec::from ([hit "c.inc", hit_in "p.toggle" "open", hit_in "p.toggle" "closed", hit "p.slide", hit "cli.x"])) (Vec::from ([frame "p.slide" "0", frame "p.slide" "1"]))]), ...w }),
+      when "coverage is measured" measured,
+      then "it is complete" (\w -> is_true (is_complete w)),
+      then "the report has the total and each kind" (\w -> eq (report_of w) ("coverage: 7/7  100.0%\n  handler    3/3  100.0%\n  animation  3/3  100.0%\n  cli        1/1  100.0%\n".to_string ()))
+    ]),
+    scenario "nothing" "the report lists what is not covered" ([
+      when "coverage is measured with no results" measured,
+      then "it starts at 0 of 7 and names the gaps" (\w -> all ([is_true ((report_of w).starts_with "coverage: 0/7  0.0%\n"), contains (&report_of w) "  not covered: handler p.toggle@closed\n"]))
+    ]),
+  ]),
+  rule "percent" "percentages round down to a tenth" ([
+    outline "percent" "covered of total" ([
+      ((0, 0), "100.0%"),
+      ((1, 3), "33.3%"),
+      ((1999, 2000), "99.9%"),
+      ((2, 2), "100.0%"),
+    ]) (\row -> [
+      when "the share is shown" (move \w -> W { text = percent (row.0).0 (row.0).1, ...w }),
+      then "it is the row's" (move \w -> eq (w.text.as_str ()) row.1)
+    ]),
+  ]),
+])
