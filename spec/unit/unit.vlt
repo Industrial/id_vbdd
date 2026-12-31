@@ -86,6 +86,13 @@ dir_in_the_way =
   (std::fs::create_dir_all ("{dir}/count.xml")).unwrap ()
   dir
 
+-- Raw scenarios, as `vbdd convert` writes them: one whose body returns, one whose body panics.
+raw_good : Suite W
+raw_good = feature "r" "R" ([raw "ok" "fine" (\-> ())])
+
+raw_broken : Suite W
+raw_broken = feature "r" "R" ([raw "no" "broken" (\-> panic! ("nope"))])
+
 -- | The unit layer's scenarios.
 pub suite : Suite W
 suite = feature "unit" "The unit layer" ([
@@ -242,6 +249,16 @@ suite = feature "unit" "The unit layer" ([
     scenario "check-panics" "check panics on a failing suite" ([
       when "the failing suite is checked" (\w -> W { flag = (catch_unwind (AssertUnwindSafe (\-> check (&failing ())))).is_err (), ...w }),
       then "it panicked" (\w -> is_true w.flag)
+    ]),
+  ]),
+  rule "raw" "a test vbdd convert moved runs as it was" ([
+    scenario "passes" "a raw body that returns passes" ([
+      when "a suite of one good raw scenario runs" (\w -> W { outcomes = run (&raw_good ()) None, ...w }),
+      then "it passed under its id and title" (\w -> eq (w.outcomes.clone ()) (Vec::from ([Outcome { id = "r/ok".to_string (), title = "fine".to_string (), failure = None }])))
+    ]),
+    scenario "panics" "a raw body that panics fails with the panic's text" ([
+      when "a suite of one broken raw scenario runs" (\w -> W { outcomes = run (&raw_broken ()) None, ...w }),
+      then "it failed on the body" (\w -> eq (w.outcomes[0].failure.clone ()) (Some "when the test as it was: panicked: nope".to_string ()))
     ]),
   ]),
 ])
