@@ -6,6 +6,12 @@
 --   vbdd change status
 --   vbdd tree
 --
+-- and the tools for moving a repo's tests to scenarios (live.vlt runs them):
+--
+--   vbdd convert FILE...
+--   vbdd lint [--vlt-only] [--docs] [DIR]
+--   vbdd mutants --run CMD [--sample N] [--seed S] [--cov JSON] [--include GLOB] [--min PCT]
+--
 -- `execute` decides what to print and which files to write; `live.vlt` does
 -- it. So every command is tested here without touching a disk.
 
@@ -14,12 +20,14 @@ import id_effect::{Effect, Need, Never, need, succeed}
 import crate::change::{next_id, status_report, template, valid_slug}
 import crate::coverage::{coverage, coverage_report}
 import crate::driver::{Mode, Drivers, RunnerEnv, mode_of}
+import crate::lint::LintOptions
+import crate::mutants::{MutantsOptions, mutants_defaults}
 import crate::report::{full_report, gaps, junit}
 import crate::runner::{ScenarioResult, run_with}
 import crate::suite::{Suite, plan, problems, scenario_ids}
 import crate::tree::outline
 
-pub const USAGE : &str = "usage: vbdd run [--filter ID] [--mode headless|window] [--jobs N] [--junit PATH]\n       vbdd coverage [--mode headless|window] [--jobs N] [--junit PATH]\n       vbdd change new SLUG [--changes DIR]\n       vbdd change status\n       vbdd tree\n  run       every scenario (or those under --filter: a feature, feature/rule or one id), side by side;\n            expected-fail for the scenarios of changes not yet implemented; exits non-zero on any gap\n  coverage  the same run, reported as coverage of the interaction model; exits non-zero below 100%\n  change    new: changes/NNNN-SLUG.vlt, proposed; status: every change and where its scenarios stand\n  tree      the features, rules, scenarios and steps"
+pub const USAGE : &str = "usage: vbdd run [--filter ID] [--mode headless|window] [--jobs N] [--junit PATH]\n       vbdd coverage [--mode headless|window] [--jobs N] [--junit PATH]\n       vbdd change new SLUG [--changes DIR]\n       vbdd change status\n       vbdd tree\n       vbdd convert FILE...\n       vbdd lint [--vlt-only] [--docs] [DIR]\n       vbdd mutants --run CMD [--sample N] [--seed S] [--cov JSON] [--include GLOB] [--min PCT]\n  run       every scenario (or those under --filter: a feature, feature/rule or one id), side by side;\n            expected-fail for the scenarios of changes not yet implemented; exits non-zero on any gap\n  coverage  the same run, reported as coverage of the interaction model; exits non-zero below 100%\n  change    new: changes/NNNN-SLUG.vlt, proposed; status: every change and where its scenarios stand\n  tree      the features, rules, scenarios and steps\n  convert   move each src/<m>.vlt's test blocks to spec/unit/<m>.vlt as raw scenarios and wire\n            module!(m) in src/lib.rs; exits 2, writing nothing, on what it cannot read\n  lint      the forbidden forms of test under DIR (default .), as path:line: rule: text; exits 1 on any\n  mutants   mutate covered lines (from id_vcov's --format json, default target/cov.json), run CMD with\n            sh -c for each (default 20, seed 0) and restore the source; exits 1 under --min PCT killed"
 
 pub const JUNIT : &str = "target/vbdd/junit.xml"
 pub const CHANGES : &str = "changes"
@@ -39,6 +47,9 @@ pub data Command
   | ChangeNew String String
   | ChangeStatus
   | Tree
+  | Convert (Vec String)
+  | Lint LintOptions String
+  | Mutants MutantsOptions
 
 -- What a command did: what to print, the files to write, and whether it passed.
 @derive Debug Clone PartialEq Eq
@@ -65,6 +76,8 @@ pub parse_args : &[String] -> Result Command String
 parse_args args =
   mut o = defaults ()
   mut changes = CHANGES.to_string ()
+  mut lint = LintOptions::default ()
+  mut m = mutants_defaults ()
   mut words = Vec::new () : Vec String
   mut it = args.iter ()
   loop
@@ -76,10 +89,18 @@ parse_args args =
     | a == "--changes"           = changes := (value (it.next ()) "--changes")?
     | a == "--mode"              = o.mode := (mode_named ((value (it.next ()) "--mode")?))?
     | a == "--jobs"              = o.jobs := (jobs_of ((value (it.next ()) "--jobs")?))?
+    | a == "--vlt-only"          = lint.vlt_only := true
+    | a == "--docs"              = lint.docs := true
+    | a == "--run"               = m.run := (value (it.next ()) "--run")?
+    | a == "--cov"               = m.cov := (value (it.next ()) "--cov")?
+    | a == "--include"           = m.include := (value (it.next ()) "--include")?
+    | a == "--sample"            = m.sample := (number_of "--sample" ((value (it.next ()) "--sample")?))?
+    | a == "--seed"              = m.seed := (number_of "--seed" ((value (it.next ()) "--seed")?))?
+    | a == "--min"               = m.min := (number_of "--min" ((value (it.next ()) "--min")?))?
     | a.starts_with "--"         =
       return Err "unknown option {a}"
     | _                          = words.push (a.clone ())
-  command (&words) o changes
+  command (&words) o changes lint m
 
 mode_named : String -> Result Mode String
 mode_named s = (mode_of (&s)).ok_or "--mode {s}: headless or window"
@@ -87,8 +108,11 @@ mode_named s = (mode_of (&s)).ok_or "--mode {s}: headless or window"
 jobs_of : String -> Result usize String
 jobs_of s = (s.parse ()).map_err (\_ -> "--jobs {s}: not a number")
 
-command : &[String] -> RunOptions -> String -> Result Command String
-command words o changes = rust
+number_of : given <T: std::str::FromStr> &str -> String -> Result T String
+number_of flag s = (s.parse ()).map_err (\_ -> "{flag} {s}: not a number")
+
+command : &[String] -> RunOptions -> String -> LintOptions -> MutantsOptions -> Result Command String
+command words o changes lint m = rust
   let w: Vec<&str> = words.iter().map(String::as_str).collect();
   match w.as_slice() {
       [] | ["help"] => Ok(Command::Help),
@@ -98,6 +122,12 @@ command words o changes = rust
       ["change", "new", slug] => Err(format!("change new {slug}: a slug is lowercase letters, digits and dashes")),
       ["change", "status"] => Ok(Command::ChangeStatus),
       ["tree"] => Ok(Command::Tree),
+      ["convert"] => Err("convert needs the src/<m>.vlt files to convert".to_string()),
+      ["convert", files @ ..] => Ok(Command::Convert(files.iter().map(|f| f.to_string()).collect())),
+      ["lint"] => Ok(Command::Lint(lint, ".".to_string())),
+      ["lint", dir] => Ok(Command::Lint(lint, dir.to_string())),
+      ["mutants"] if m.run.is_empty() => Err("mutants needs --run CMD: the command that runs the scenarios".to_string()),
+      ["mutants"] => Ok(Command::Mutants(m)),
       _ => Err(format!("unknown command: {}", w.join(" "))),
   }
 
@@ -172,6 +202,7 @@ execute s c names =
       ...o
     }
     (run_suite s (whole.clone ())).map (move \r -> finished (&kept) (&whole) r false)
+  | _                             = succeed $ done "convert, lint and mutants work on the repo's files: live.vlt runs them\n" false
 
 pub change_status : &Suite -> Done
 change_status s =

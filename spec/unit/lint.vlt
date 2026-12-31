@@ -1,0 +1,241 @@
+-- `vbdd lint`'s scenarios: each forbidden form is found, as `path:line: rule: text`; a clean
+-- tree passes; `--vlt-only` leaves Rust alone; `--docs` asks for doc comments and finds
+-- template markers left behind. The tree is in memory; `tree_files` and `lint_main` read a
+-- scratch directory.
+
+import std::process::ExitCode
+import super::{Finding, LintOptions, finding_line, has_call, lint, report, rust_test, walked, wanted}
+import crate::cli::{Command, parse_args}
+import crate::live::{lint_main, main_args, tree_files}
+
+-- | What a lint scenario sets up and looks at.
+@derive Debug Clone Default
+pub data W
+  pub files (Vec (String, String))
+  pub options LintOptions
+  pub found (Vec Finding)
+  pub lines (Vec String)
+  pub text String
+  pub dir String
+  pub said (String, u8)
+  pub parsed (Option (Result Command String))
+  pub code (Option ExitCode)
+  pub flag bool
+
+-- A crate whose spec is wired, every scenario with a when and a then.
+clean : Vec (String, String)
+clean = files (&[
+  ("src/lib.rs", "id_vbdd::module!(pub calc);\n"),
+  ("src/calc.vlt", "-- | One.\npub one : i64\none = 1\n"),
+  ("spec/unit/calc.vlt", "-- | The world.\n@derive Debug Clone Default\npub data W\n  pub n i64\n\n-- | Its scenarios.\npub suite : Suite W\nsuite = feature \"calc\" \"Calc\" ([\n  scenario \"one\" \"one is one\" ([\n    when \"one is taken\" (\\w -> W {{ n = one (), ...w }}),\n    then \"it is one\" (\\w -> eq w.n 1)\n  ]),\n])\n"),
+  ("README.md", "# Calc\n"),
+])
+
+files : &[(&str, &str)] -> Vec (String, String)
+files xs = (xs.iter ().map (\x -> (x.0.to_string (), x.1.to_string ()))).collect ()
+
+with_file : W -> &str -> &str -> W
+with_file w path text = W { files = [w.files.clone (), files (&[(path, text)])].concat (), ...w }
+
+linted : W -> W
+linted w = W { found = lint (&w.files) w.options, ...w }
+
+shown : &W -> Vec String
+shown w = (w.found.iter ().map finding_line).collect ()
+
+words : &[&str] -> Vec String
+words xs = (xs.iter ().map (\x -> x.to_string ())).collect ()
+
+-- One of two words, by a flag.
+pick : bool -> &'static str -> &'static str -> &'static str
+pick flag yes no
+  | flag = yes
+  | _    = no
+
+-- One finding, for the report.
+one_finding : Vec Finding
+one_finding = Vec::from ([Finding { path = "a.vlt".to_string (), line = 1, rule = "test-block".to_string (), text = "test \"x\"".to_string () }])
+
+-- A scratch tree: a clean crate, a hidden directory and a target directory with a test block
+-- each (skipped), and a file the lint does not read.
+scratch_tree : &str -> String
+scratch_tree name =
+  dir = std::env::temp_dir ().join "id_vbdd-lint-{std::process::id ()}-{name}"
+  _gone = std::fs::remove_dir_all (&dir)
+  all = [clean (), files (&[(".git/x.vlt", "test \"hidden\"\n"), ("target/y.vlt", "test \"built\"\n"), ("notes.txt", "test \"text\"\n")])].concat ()
+  _made = (all.iter ().map (\f -> put (&dir.join (&f.0)) (&f.1))).count ()
+  dir.to_string_lossy ().into_owned ()
+
+put : &std::path::Path -> &str -> ()
+put path text =
+  (std::fs::create_dir_all (path.parent ().unwrap ())).unwrap ()
+  (std::fs::write path text).unwrap ()
+  ()
+
+listed : &str -> Vec String
+listed dir = ((tree_files dir).into_iter ().map (\f -> f.0)).collect ()
+
+-- | `vbdd lint`'s scenarios.
+pub suite : Suite W
+suite = feature "lint" "The forbidden forms of test, found" ([
+  rule "clean" "a tree of scenarios only passes" ([
+    scenario "nothing" "a clean crate has no finding" ([
+      having "a clean crate" (\w -> W { files = clean (), ...w }),
+      when "it is linted" linted,
+      then "nothing is found" (\w -> len (&w.found) 0)
+    ]),
+    scenario "docs-clean" "a clean crate passes --docs too" ([
+      having "a clean crate, with --docs" (\w -> W { files = clean (), options = LintOptions { vlt_only = false, docs = true }, ...w }),
+      when "it is linted" linted,
+      then "nothing is found" (\w -> len (&w.found) 0)
+    ]),
+  ]),
+  rule "forms" "each forbidden form is a finding, path:line: rule: text" ([
+    outline_named "found" "the form's finding" ([
+      ("test-block", ("src/calc.vlt", "one : i64\none = 1\n\ntest \"one\"\n  assert! \\-> one () == 1\n", "src/calc.vlt:4: test-block: test \"one\"")),
+      ("test-block-md", ("src/calc.vlt.md", "# Calc\n\n```voltaic\ntest \"md\"\n  assert! \\-> true\n```\n", "src/calc.vlt.md:4: test-block: test \"md\"")),
+      ("rust-test", ("tests/suite.rs", "#[test]\nfn works() {{}}\n", "tests/suite.rs:1: rust-test: #[test]")),
+      ("tokio-test", ("src/main.rs", "fn main() {{}}\n  #[tokio::test]\nasync fn t() {{}}\n", "src/main.rs:2: rust-test: #[tokio::test]")),
+      ("rust-in-vlt", ("src/calc.vlt", "rust \"\"\"\n#[test]\nfn t() {{}}\n\"\"\"\n", "src/calc.vlt:2: rust-test: #[test]")),
+      ("raw", ("spec/unit/calc.vlt", "suite = feature \"calc\" \"C\" ([\n  rule \"converted\" \"r\" ([\n    raw \"one\" \"one\" (\\-> raw_1 ()),\n  ]),\n])\n", "spec/unit/calc.vlt:3: raw-scenario: raw \"one\" \"one\" (\\-> raw_1 ()),")),
+      ("no-when", ("spec/unit/calc.vlt", "suite = feature \"calc\" \"C\" ([\n  scenario \"s\" \"t\" ([\n    then \"x\" (\\w -> Ok ())\n  ]),\n])\n", "spec/unit/calc.vlt:2: no-when: scenario \"s\" \"t\" ([")),
+      ("no-then", ("spec/unit/calc.vlt", "suite = feature \"calc\" \"C\" ([\n  scenario \"s\" \"t\" ([when \"x\" (\\w -> w)]),\n])\n", "spec/unit/calc.vlt:2: no-then: scenario \"s\" \"t\" ([when \"x\" (\\w -> w)]),")),
+      ("outline-no-then", ("spec/unit/calc.vlt", "suite = feature \"calc\" \"C\" ([\n  outline \"o\" \"t\" ([1, 2]) (\\row -> [\n    when_try \"x\" (\\w -> Ok w)\n  ]),\n])\n", "spec/unit/calc.vlt:2: no-then: outline \"o\" \"t\" ([1, 2]) (\\row -> [")),
+    ]) (\row -> [
+      having "a clean crate with the row's file" (move \w -> with_file (W { files = clean (), ...w }) row.0 row.1),
+      when "it is linted" linted,
+      then "the row's finding is among them" (move \w -> is_true ((shown w).contains (&row.2.to_string ())))
+    ]),
+    scenario "dead-spec" "a spec no module! wires is dead" ([
+      having "a clean crate with a spec for an unwired module" (\w -> with_file (W { files = clean (), ...w }) "spec/unit/gone.vlt" "-- nothing\n"),
+      when "it is linted" linted,
+      then "the spec is found dead" (\w -> eq (shown w) (words (&["spec/unit/gone.vlt:1: dead-spec: no module!(gone) in src/lib.rs or src/main.rs wires this spec"])))
+    ]),
+    scenario "dead-in-dir" "a crate under a directory is checked against its own root" ([
+      having "a crate under app/ whose main.rs wires it" (\w -> W { files = files (&[("app/src/main.rs", "id_vbdd::module!(m);\n"), ("app/spec/unit/m.vlt", "-- m\n"), ("app/spec/unit/n.vlt", "-- n\n")]), ...w }),
+      when "it is linted" linted,
+      then "only the unwired one is dead" (\w -> eq (shown w) (words (&["app/spec/unit/n.vlt:1: dead-spec: no module!(n) in app/src/lib.rs or app/src/main.rs wires this spec"])))
+    ]),
+    scenario "ordered" "findings come in path and line order" ([
+      having "two files with test blocks" (\w -> W { files = files (&[("src/b.vlt", "test \"b\"\n  assert! \\-> true\n"), ("src/a.vlt", "x : i64\nx = 1\ntest \"a2\"\n  assert! \\-> true\ntest \"a1\"\n  assert! \\-> true\n")]), ...w }),
+      when "they are linted" linted,
+      then "a before b, line by line" (\w -> eq (shown w) (words (&["src/a.vlt:3: test-block: test \"a2\"", "src/a.vlt:5: test-block: test \"a1\"", "src/b.vlt:1: test-block: test \"b\""])))
+    ]),
+  ]),
+  rule "not-forms" "what looks like a form but is not, is not found" ([
+    outline_named "kept" "no finding" ([
+      ("glue", ("src/lib.rs", "#[macro_export]\nmacro_rules! module {{\n    () => {{\n        #[test]\n        fn scenarios() {{}}\n    }};\n}}\n")),
+      ("cfg-test", ("src/lib.rs", "#[cfg(test)]\nmod t {{}}\n")),
+      ("comment", ("src/calc.vlt", "-- #[test] is what Rust says\n-- | Two.\npub two : i64\ntwo = 2\n")),
+      ("in-string", ("src/calc.vlt", "rust \"\"\"\nconst T: &str = \"\n\"\"\"\n-- | Text.\npub text : &str\ntext = \"test\"\n")),
+      ("raw-in-src", ("src/calc.vlt", "-- | A raw.\npub raw_one : &str\nraw_one = \"raw \\\"x\\\"\"\n")),
+      ("raw-in-comment", ("spec/unit/calc.vlt", "-- raw \"x\" scenarios are refused\n")),
+      ("raw-word", ("spec/unit/calc.vlt", "draw \"x\"\n")),
+      ("helper-scenario", ("spec/unit/calc.vlt", "-- outside the suite\ninner : Suite W\ninner = feature \"i\" \"I\" ([scenario \"x\" \"y\" ([then \"t\" (\\w -> Ok ())])])\n")),
+      ("tested", ("src/calc.vlt", "-- | Tested.\npub tested : bool\ntested = true\n")),
+    ]) (\row -> [
+      having "a clean crate with the row's file" (move \w -> with_file (W { files = clean (), ...w }) row.0 row.1),
+      when "it is linted" linted,
+      then "nothing is found" (\w -> eq (shown w) (Vec::new ()))
+    ]),
+    scenario "vlt-only" "--vlt-only leaves Rust tests alone, not Voltaic ones" ([
+      having "a Rust test and a Voltaic test, with --vlt-only" (\w -> W { files = files (&[("tests/a.rs", "#[test]\nfn t() {{}}\n"), ("src/a.vlt", "test \"x\"\n  assert! \\-> true\n")]), options = LintOptions { vlt_only = true, docs = false }, ...w }),
+      when "they are linted" linted,
+      then "only the Voltaic one is found" (\w -> eq (shown w) (words (&["src/a.vlt:1: test-block: test \"x\""])))
+    ]),
+  ]),
+  rule "docs" "--docs asks for a doc comment on every public item and field" ([
+    scenario "undocumented" "a pub item or field without -- | is found, attributes skipped" ([
+      having "a module with documented and undocumented items, with --docs" (\w -> W { files = files (&[("src/a.vlt", "-- | Documented.\n@derive Debug\npub data A\n  pub bare i64\n  -- | Documented.\n  pub kept i64\n\n-- plain comment\npub loose : i64\nloose = 1\n\nexport old : i64\nold = 2\n\nprivate : i64\nprivate = 3\n\nrust \"\"\"\npub fn hidden() {{}}\n\"\"\"\n")]), options = LintOptions { vlt_only = false, docs = true }, ...w }),
+      when "it is linted" linted,
+      then "the bare field, the loose item and the export are found" (\w -> eq (shown w) (words (&["src/a.vlt:4: undocumented: pub bare i64", "src/a.vlt:9: undocumented: pub loose : i64", "src/a.vlt:12: undocumented: export old : i64"])))
+    ]),
+    scenario "not-specs" "specs and tests need no doc comments" ([
+      having "undocumented items in a spec and a test tree, with --docs" (\w -> W { files = files (&[("src/lib.rs", "id_vbdd::module!(pub a);\n"), ("spec/unit/a.vlt", "pub data W = W\n"), ("tests/vlt/t.vlt", "pub x : i64\nx = 1\n")]), options = LintOptions { vlt_only = false, docs = true }, ...w }),
+      when "they are linted" linted,
+      then "nothing is found" (\w -> eq (shown w) (Vec::new ()))
+    ]),
+    scenario "fill" "a <!-- fill --> left in Markdown is found with --docs" ([
+      having "a README with a marker" (\w -> W { files = files (&[("README.md", "# X\n\n<!-- fill --> what it does\n")]), options = LintOptions { vlt_only = false, docs = true }, ...w }),
+      when "it is linted" linted,
+      then "the marker is found" (\w -> eq (shown w) (words (&["README.md:3: doc-fill: <!-- fill --> what it does"])))
+    ]),
+    scenario "fill-off" "without --docs, markers and missing docs are not looked at" ([
+      having "a README with a marker and an undocumented item" (\w -> W { files = files (&[("README.md", "<!-- fill -->\n"), ("src/a.vlt", "pub x : i64\nx = 1\n")]), ...w }),
+      when "they are linted" linted,
+      then "nothing is found" (\w -> eq (shown w) (Vec::new ()))
+    ]),
+  ]),
+  rule "words" "the small rules" ([
+    outline "rust-test" "which attributes are tests" ([
+      ("#[test]", true),
+      ("    #[tokio::test]", true),
+      ("#[tokio::test(flavor = \"multi_thread\")]", true),
+      ("#[cfg(test)]", false),
+      ("#[should_panic]", false),
+    ]) (\row -> [
+      when "the line is looked at" (move \w -> W { flag = rust_test row.0, ...w }),
+      then "it is the row's answer" (move \w -> eq w.flag row.1)
+    ]),
+    outline "calls" "a call of raw with a string, as a word in code" ([
+      ("raw \"x\"", true),
+      ("  (raw \"x\" \"y\" f),", true),
+      ("draw \"x\"", false),
+      ("raw x", false),
+      ("\"raw \\\"x\\\"\"", false),
+      ("x -- raw \"y\"", false),
+      ("ra", false),
+    ]) (\row -> [
+      when "the line is looked at" (move \w -> W { flag = has_call row.0 "raw", ...w }),
+      then "it is the row's answer" (move \w -> eq w.flag row.1)
+    ]),
+    outline "reads" "which files are read and which directories walked" ([
+      ("a.vlt", true, true),
+      ("a.vlt.md", true, true),
+      ("a.rs", true, true),
+      ("README.md", true, true),
+      ("a.vlt.in", false, true),
+      (".git", false, false),
+      ("target", false, false),
+      ("result", false, false),
+      ("node_modules", false, false),
+    ]) (\row -> [
+      when "the name is looked at" (move \w -> W { lines = words (&[pick (wanted row.0) "read" "skip", pick (walked row.0) "walk" "stay"]), ...w }),
+      then "it is the row's answer" (move \w -> eq (w.lines.clone ()) (words (&[pick row.1 "read" "skip", pick row.2 "walk" "stay"])))
+    ]),
+    outline "report" "the report: the findings and a summary" ([
+      (0, "lint: clean, 3 file(s)\n"),
+      (1, "a.vlt:1: test-block: test \"x\"\nlint: 1 finding(s) in 3 file(s)\n"),
+    ]) (\row -> [
+      when "the report is written" (move \w -> W { text = report (&(one_finding ())[0..row.0]) 3, ...w }),
+      then "it is the row's" (move \w -> eq (w.text.as_str ()) row.1)
+    ]),
+  ]),
+  rule "command" "vbdd lint on the command line and the disk" ([
+    outline "parse" "lint takes a directory and flags" ([
+      (["lint"].to_vec (), Command::Lint (LintOptions::default ()) (".".to_string ())),
+      (["lint", "--vlt-only", "--docs", "app"].to_vec (), Command::Lint (LintOptions { vlt_only = true, docs = true }) ("app".to_string ())),
+    ]) (\row -> [
+      when "the words are parsed" (move \w -> W { parsed = Some (parse_args (&words (&row.0))), ...w }),
+      then "it is the row's" (move \w -> eq (w.parsed.clone ()) (Some (Ok (row.1.clone ()))))
+    ]),
+    scenario "tree" "the tree's files, hidden and build directories skipped, in path order" ([
+      having "a scratch tree" (\w -> W { dir = scratch_tree "tree", ...w }),
+      when "its files are listed" (\w -> W { lines = listed (&w.dir), ...w }),
+      then "the crate's files, nothing else" (\w -> eq (w.lines.clone ()) (words (&["README.md", "spec/unit/calc.vlt", "src/calc.vlt", "src/lib.rs"])))
+    ]),
+    scenario "clean-disk" "a clean tree on disk exits 0" ([
+      having "a scratch tree" (\w -> W { dir = scratch_tree "clean", ...w }),
+      when "it is linted" (\w -> W { said = lint_main (LintOptions::default ()) (&w.dir), ...w }),
+      then "clean, exit 0" (\w -> eq (w.said.clone ()) ("lint: clean, 4 file(s)\n".to_string (), 0))
+    ]),
+    scenario "dirty-disk" "a test block on disk is a finding and exit 1, through the binary too" ([
+      having "a scratch tree with a test block" (\w -> W { dir = scratch_tree "dirty", ...w }),
+      when "a test block is added" (\w -> W { flag = (std::fs::write (format! ("{}/src/calc.vlt", w.dir)) "test \"x\"\n  assert! \\-> true\n").is_ok (), ...w }),
+      when "it is linted" (\w -> W { said = lint_main (LintOptions::default ()) (&w.dir), ...w }),
+      then "the finding, exit 1" (\w -> eq (w.said.clone ()) ("src/calc.vlt:1: test-block: test \"x\"\nlint: 1 finding(s) in 4 file(s)\n".to_string (), 1)),
+      when "vbdd lint runs on it" (\w -> W { code = Some (main_args (crate::demo::demo_suite ()) (crate::demo::drivers ()) (words (&["lint", w.dir.as_str ()]))), ...w }),
+      then "it exits 1" (\w -> eq w.code (Some (ExitCode::from 1)))
+    ]),
+  ]),
+])

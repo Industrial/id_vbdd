@@ -1,0 +1,7 @@
+-- | Whether a number is even.
+pub even : i64 -> bool
+even n = n % 2 == 0
+
+-- | Whether a number is above zero.
+pub positive : i64 -> bool
+positive n = n > 0

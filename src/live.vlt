@@ -2,17 +2,26 @@
 -- stdout, and `run_main`, which owns the exit code (0 when the run has no gap,
 -- 1 when it has, 101 on a defect, 130 when interrupted).
 --
+-- The tools read and write the repo here too: `convert` (0, or 2 when it refuses and writes
+-- nothing), `lint` (0 clean, 1 on a finding), and `mutants` under `run_main`, so a Ctrl-C
+-- still puts the mutated line back before the 130.
+--
 -- An app's own `vbdd` is one line of Rust:
 --
 --   fn main() -> std::process::ExitCode { id_vbdd::live::main_with(my_app::spec::suite(), my_app::spec::drivers()) }
 
 import std::process::ExitCode
+import std::sync::Arc
 
-import id_effect::{Effect, fail, succeed, suspend}
+import id_effect::{Effect, HNil, fail, succeed, suspend}
 import id_effect_cli::{RunMainConfig, run_main}
 
 import crate::cli::{CHANGES, Command, Done, USAGE, execute, parse_args}
+import crate::convert::convert_plan
 import crate::driver::{Drivers, RunnerEnv, runner_env}
+import crate::lint::{LintOptions, lint, report, walked, wanted}
+import crate::mutants::{MutantsOptions, Run, mutants, passed}
+import crate::ports::{Space, Workspace}
 import crate::suite::Suite
 
 @derive Clone PartialEq Eq
@@ -86,7 +95,111 @@ program s args =
     ((execute s c names).widen ()).flat_map (\d -> (deliver d).any_env ())
 
 pub main_args : Suite -> Drivers -> Vec String -> ExitCode
-main_args s drivers args = run_main (program s args) (runner_env drivers) (RunMainConfig::minimal ())
+main_args s drivers args
+  | parse_args (&args) is Ok (Command::Convert files) = told $ convert_main (&files)
+  | parse_args (&args) is Ok (Command::Lint o dir)    = told $ lint_main o (&dir)
+  | parse_args (&args) is Ok (Command::Mutants o)     = run_main (mutants_main o) HNil (RunMainConfig::minimal ())
+  | _                                                 = run_main (program s args) (runner_env drivers) (RunMainConfig::minimal ())
+
+-- What a tool said, printed (on stderr when it refused), as the exit code.
+told : (String, u8) -> ExitCode
+told said =
+  | said.1 == 2 = eprint! \-> "{said.0}"
+  | _           = print! \-> "{said.0}"
+  ExitCode::from said.1
+
+-- | A file's text, if it can be read.
+pub read_text : &str -> Option String
+read_text path = (std::fs::read_to_string path).ok ()
+
+-- | Whether there is anything at a path.
+pub exists_at : &str -> bool
+exists_at path = (std::path::Path::new path).exists ()
+
+-- | `vbdd convert FILE...`: what it says and its exit code: 0, 1 when a write failed, or 2
+-- | when it refused and wrote nothing.
+pub convert_main : &[String] -> (String, u8)
+convert_main files =
+  | convert_plan files read_text exists_at is Err why = ("convert: {why}; nothing written\n", 2)
+  | convert_plan files read_text exists_at is Ok plan =
+    | write_all (&plan.0) is Err e = ("{plan.1}convert: {e}\n", 1)
+    | _                            = (plan.1, 0)
+
+-- | The files under `root` the lint reads: (path relative to root, text), hidden and build
+-- | directories skipped, in path order.
+pub tree_files : &str -> Vec (String, String)
+tree_files root = walk root ""
+
+walk : &str -> &str -> Vec (String, String)
+walk root rel =
+  dir =
+    | rel.is_empty () = root.to_string ()
+    | _               = "{root}/{rel}"
+  ((names_in (&dir)).into_iter ().flat_map (\name -> entry root rel (&dir) (&name))).collect ()
+
+entry : &str -> &str -> &str -> &str -> Vec (String, String)
+entry root rel dir name =
+  path =
+    | rel.is_empty () = name.to_string ()
+    | _               = "{rel}/{name}"
+  full = "{dir}/{name}"
+  | (std::path::Path::new (&full)).is_dir () =
+    | walked name = walk root (&path)
+    | _           = Vec::new ()
+  | wanted name = ((read_text (&full)).map (\t -> (path, t))).into_iter ().collect ()
+  | _ = Vec::new ()
+
+-- | `vbdd lint [DIR]`: the report and the exit code, 0 when clean, 1 on a finding.
+pub lint_main : LintOptions -> &str -> (String, u8)
+lint_main o root =
+  files = tree_files root
+  found = lint (&files) o
+  code =
+    | found.is_empty () = 0
+    | _                 = 1
+  (report (&found) (files.len ()), code)
+
+-- | The workspace on disk: paths as given, the command run by `sh -c` in the current directory.
+pub data LiveSpace = LiveSpace
+
+instance Workspace LiveSpace
+  read : &Self -> String -> Effect String String
+  read it path = suspend (move \-> lifted ((std::fs::read_to_string (&path)).map_err (\e -> "cannot read {path}: {e}")))
+
+  write : &Self -> String -> String -> Effect () String
+  write it path text = suspend (move \-> lifted ((std::fs::write (&path) text).map_err (\e -> "cannot write {path}: {e}")))
+
+  run : &Self -> String -> Effect (i32, String) String
+  run it cmd = suspend (move \-> lifted (ran (&cmd)))
+
+-- A Result as an effect.
+lifted : given <A: Send + 'static> Result A String -> Effect A String
+lifted r = r.map_or_else fail succeed
+
+-- `sh -c cmd`: its exit code (-1 when a signal ended it) and its stdout and stderr.
+ran : &str -> Result (i32, String) String
+ran cmd =
+  out = ((((std::process::Command::new "sh").arg "-c").arg cmd).output ()).map_err (\e -> "cannot run sh -c {cmd}: {e}")
+  done = out?
+  Ok ((done.status.code ().unwrap_or (-1), "{String::from_utf8_lossy (&done.stdout)}{String::from_utf8_lossy (&done.stderr)}"))
+
+-- | The disk as the capability `mutants` needs.
+pub live_space : Space
+live_space = Space {
+  inner = Arc::new LiveSpace,
+}
+
+-- | `vbdd mutants`: the run on disk, its report printed; a failure under `--min`.
+pub mutants_main : MutantsOptions -> Effect () VbddError
+mutants_main o =
+  min = o.min
+  ((mutants (live_space ()) o).map_err VbddError::Io).flat_map (move \r -> shown r min)
+
+shown : Run -> u32 -> Effect () VbddError
+shown r min =
+  print! \-> "{crate::mutants::report (&r)}"
+  | passed (&r) min = succeed UNIT
+  | _               = fail $ VbddError::Io "under --min {min}% killed"
 
 -- An app's `vbdd`: its suite and drivers, on the process's arguments.
 pub main_with : Suite -> Drivers -> ExitCode
