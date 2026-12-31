@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+### Fixes and other changes
+
+- fix(deps): back to id_effect 0.13.0 (#17) (479b313)
+- ci: voltaic fmt --check on src in lint and the pre-commit hooks (#16) (62ee3d6)
+
 ## 0.4.0
 
 ### Features
