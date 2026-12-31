@@ -40,7 +40,29 @@
     "root": {
       "inputs": {
         "id_vcov": "id_vcov",
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "voltaic": "voltaic"
+      }
+    },
+    "voltaic": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798048159,
+        "narHash": "sha256-/rWVxJuhGfY/NERscHYvfVcAWWJJYBCuBeGS6B4QDRM=",
+        "owner": "Industrial",
+        "repo": "voltaic",
+        "rev": "99182e4419ebdd5078ad958c8e853b907c9313b1",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Industrial",
+        "ref": "v3.1.0",
+        "repo": "voltaic",
+        "type": "github"
       }
     }
   },
