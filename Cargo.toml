@@ -40,8 +40,8 @@ unit = ["dep:voltaic-driver", "dep:voltaic-diag"]
 [dependencies]
 # One id_effect version per build (types do not unify across versions): pinned exactly.
 # Apps that patch id_effect to a git revision ([patch.crates-io]) get this crate on it too.
-id_effect = { version = "=0.14.0", optional = true }
-id_effect_cli = { version = "=0.14.0", optional = true }
+id_effect = { version = "=0.13.0", optional = true }
+id_effect_cli = { version = "=0.13.0", optional = true }
 # The --test-driver protocol: newline-delimited JSON.
 serde_json = { version = "1", optional = true }
 
