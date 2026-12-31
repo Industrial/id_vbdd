@@ -1,6 +1,6 @@
 [package]
 name = "id_vbdd"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 authors = ["Industrial"]
 description = "Behaviour-driven tests as typed Voltaic values: interaction models, Feature/Rule/Scenario trees, change files with expected-fail, a parallel runner over a Driver capability, coverage and JUnit; written in Voltaic on id_effect"
