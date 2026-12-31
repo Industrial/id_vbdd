@@ -32,19 +32,19 @@ status_name s =
 @derive Debug Clone PartialEq Eq
 pub data Change
   -- | The id, `NNNN-slug`, as the file is named.
-  pub id       String
+  pub id String
   -- | One line on what the change does.
-  pub title    String
+  pub title String
   -- | Why it is wanted.
-  pub why      String
+  pub why String
   -- | The scenarios (`feature/rule/slug`) it adds.
-  pub adds     (Vec String)
+  pub adds (Vec String)
   -- | The scenarios it changes.
   pub modifies (Vec String)
   -- | The scenarios it takes away.
-  pub removes  (Vec String)
+  pub removes (Vec String)
   -- | Where it stands.
-  pub status   Status
+  pub status Status
 
 -- | A change with this status, id, title and reason, naming no scenario yet.
 pub change_with : Status -> &str -> &str -> &str -> Change
@@ -108,13 +108,13 @@ pub number_of : &str -> Option u32
 number_of name =
   digits = (name.chars ().take_while (\c -> c.is_ascii_digit ())).collect () : String
   | digits.len () == 4 && name.chars ().nth 4 == Some '-' && name.ends_with ".vlt" = digits.parse ().ok ()
-  | _                                                                       = None
+  | _                                                                              = None
 
 -- | The next change id after the files that exist: `NNNN-slug`, one past the highest number.
 pub next_id : &[String] -> &str -> String
 next_id names slug =
   highest = (names.iter ().filter_map (\n -> number_of n)).max ()
-  n = (highest.unwrap_or 0) + 1
+  n       = highest.unwrap_or 0 + 1
   "{n | 04}-{slug}"
 
 -- | A new change file: proposed, adding one scenario to be written.
@@ -153,10 +153,10 @@ lines_for verb ids c known = (ids.iter ().map (\id -> "  {verb} {id}  ({standing
 -- Where one named scenario stands.
 standing : &str -> &Change -> bool -> &'static str
 standing verb c present =
-  | verb == "removes" && pending c && present  = "still runs until implemented"
-  | verb == "removes" && pending c             = "missing: a pending removal names a scenario that does not exist"
-  | verb == "removes" && present               = "still present: must be gone"
-  | verb == "removes"                          = "removed"
-  | !present                                   = "missing: no such scenario"
-  | pending c                                  = "expected-fail"
-  | _                                          = "must pass"
+  | verb == "removes" && pending c && present = "still runs until implemented"
+  | verb == "removes" && pending c            = "missing: a pending removal names a scenario that does not exist"
+  | verb == "removes" && present              = "still present: must be gone"
+  | verb == "removes"                         = "removed"
+  | !present                                  = "missing: no such scenario"
+  | pending c                                 = "expected-fail"
+  | _                                         = "must pass"

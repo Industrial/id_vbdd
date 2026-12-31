@@ -79,30 +79,30 @@ pub data Rect
 @derive Debug Clone PartialEq Default
 pub data Node
   -- | The element's id, without `#`.
-  pub id      String
+  pub id String
   -- | The tag name.
-  pub tag     String
+  pub tag String
   -- | The classes.
   pub classes (Vec String)
   -- | The text.
-  pub text    String
+  pub text String
   -- | The box.
-  pub rect    Rect
+  pub rect Rect
   -- | Whether it is shown.
   pub visible bool
   -- | Its attributes, `data-*` among them, as (name, value).
-  pub attrs   (Vec (String, String))
+  pub attrs (Vec (String, String))
 
 -- | What a query answered: text (CLI output, graph facts as JSON lines, or the
 -- | dump's text), the nodes of a dump, and the exit code of the last CLI call.
 @derive Debug Clone PartialEq Default
 pub data Answer
   -- | The answer's text.
-  pub text  String
+  pub text String
   -- | A dump's nodes; empty for other queries.
   pub nodes (Vec Node)
   -- | The last CLI call's exit code, if there was one.
-  pub exit  (Option i32)
+  pub exit (Option i32)
 
 -- | An answer that is only text.
 pub text_answer : &str -> Answer
@@ -126,14 +126,19 @@ nodes_answer nodes =
 pub class Driver
   -- | Starts the app from a fixture.
   start : &Self -> Fixture -> Effect () DriverError
+
   -- | Stops the app.
   stop : &Self -> Effect () DriverError
+
   -- | Acts on the app.
   act : &Self -> Action -> Effect () DriverError
+
   -- | Asks the app.
   query : &Self -> Query -> Effect Answer DriverError
+
   -- | Moves the app's injected clock on by this many milliseconds.
   advance : &Self -> u64 -> Effect () DriverError
+
   -- | Writes the app's pixels to this path.
   snapshot : &Self -> String -> Effect () DriverError
 
@@ -150,8 +155,10 @@ pub newtype Drive = Drive
 pub class DriverFactory
   -- | A fresh driver, for one scenario.
   open : &Self -> Effect Drive DriverError
+
   -- | How many drivers may run at once.
   parallel : &Self -> usize
+
   -- | How long (ms) a failing `then` is asked again; 0 asks once.
   patience : &Self -> u64
   patience it = 0
@@ -178,7 +185,7 @@ matches_selector n sel =
 
 -- | The nodes that match a selector, in document order.
 pub select : &[Node] -> &str -> Vec Node
-select nodes sel = ((nodes.iter ().filter (\n -> matches_selector n sel)).cloned ()).collect ()
+select nodes sel = (nodes.iter ().filter (\n -> matches_selector n sel)).cloned ().collect ()
 
 attr_of : &Node -> &str -> Option String
 attr_of n name = (n.attrs.iter ().find (\kv -> kv.0 == name)).map (\kv -> kv.1.clone ())
@@ -186,33 +193,33 @@ attr_of n name = (n.attrs.iter ().find (\kv -> kv.0 == name)).map (\kv -> kv.1.c
 -- | Whether the answer satisfies the expectation; Err says what it saw instead.
 pub check : &Answer -> &Expect -> Result () String
 check a e =
-  | e is Expect::Contains s =
+  | e is Expect::Contains s      =
     | a.text.contains (s.as_str ()) = Ok ()
     | _                             = Err "expected the text to contain {s | ?}, got {a.text | ?}"
-  | e is Expect::Lacks s =
+  | e is Expect::Lacks s         =
     | a.text.contains (s.as_str ()) = Err "expected the text not to contain {s | ?}, got {a.text | ?}"
     | _                             = Ok ()
-  | e is Expect::Equals s =
+  | e is Expect::Equals s        =
     | a.text.trim () == s.trim () = Ok ()
     | _                           = Err "expected the text {s | ?}, got {a.text | ?}"
-  | e is Expect::Exists sel =
+  | e is Expect::Exists sel      =
     | (select (&a.nodes) sel).is_empty () = Err "expected a node matching {sel}, found none"
     | _                                   = Ok ()
-  | e is Expect::Missing sel =
+  | e is Expect::Missing sel     =
     | (select (&a.nodes) sel).is_empty () = Ok ()
     | _                                   = Err "expected no node matching {sel}, found {(select (&a.nodes) sel).len ()}"
-  | e is Expect::Visible sel =
+  | e is Expect::Visible sel     =
     | (select (&a.nodes) sel).iter ().any (\n -> n.visible) = Ok ()
     | _                                                     = Err "expected a visible node matching {sel}"
-  | e is Expect::Hidden sel =
+  | e is Expect::Hidden sel      =
     | (select (&a.nodes) sel).iter ().any (\n -> n.visible) = Err "expected no visible node matching {sel}"
     | _                                                     = Ok ()
-  | e is Expect::Text sel t = check_text (&a.nodes) sel t
+  | e is Expect::Text sel t      = check_text (&a.nodes) sel t
   | e is Expect::Attr sel name v = check_attr (&a.nodes) sel name v
-  | e is Expect::Count sel n =
+  | e is Expect::Count sel n     =
     | (select (&a.nodes) sel).len () == *n = Ok ()
     | _                                    = Err "expected {n} nodes matching {sel}, found {(select (&a.nodes) sel).len ()}"
-  | e is Expect::Exit c =
+  | e is Expect::Exit c          =
     | a.exit == Some (*c) = Ok ()
     | _                   = Err "expected exit code {c}, got {a.exit | ?}"
 
@@ -226,12 +233,12 @@ check_text nodes sel t =
   | first_shown (&found) is Some n =
     | n.text == t = Ok ()
     | _           = Err "expected {sel} to have text {t | ?}, got {n.text | ?}"
-  | _                        = Err "expected {sel} to have text {t | ?}, found no such node"
+  | _                              = Err "expected {sel} to have text {t | ?}, found no such node"
 
 check_attr : &[Node] -> &str -> &str -> &str -> Result () String
 check_attr nodes sel name v =
   found = select nodes sel
   | first_shown (&found) is Some n =
     | attr_of (&n) name == Some (v.to_string ()) = Ok ()
-    | _                                      = Err "expected {sel} to have {name}={v | ?}, got {attr_of (&n) name | ?}"
-  | _                        = Err "expected {sel} to have {name}={v | ?}, found no such node"
+    | _                                          = Err "expected {sel} to have {name}={v | ?}, got {attr_of (&n) name | ?}"
+  | _                              = Err "expected {sel} to have {name}={v | ?}, found no such node"

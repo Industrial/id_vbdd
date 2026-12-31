@@ -14,11 +14,11 @@ import crate::tree::{Feature, Hit, Keyframe, Placed, flatten, frames_of, hits_of
 @derive Debug Clone PartialEq
 pub data Suite
   -- | The interaction model: the denominator of coverage.
-  pub model    Model
+  pub model Model
   -- | The features and their scenarios.
   pub features (Vec Feature)
   -- | The change files.
-  pub changes  (Vec Change)
+  pub changes (Vec Change)
 
 -- | The suite of this model, tree and changes.
 pub suite : Model -> Vec Feature -> Vec Change -> Suite
@@ -32,13 +32,13 @@ suite model features changes = Suite {
 @derive Debug Clone PartialEq
 pub data Planned
   -- | The scenario, with its id.
-  pub placed      Placed
+  pub placed Placed
   -- | The pending change that expects it to fail.
   pub expect_fail (Option String)
 
 -- | The scenarios the filter selects, in tree order.
 pub plan : &Suite -> &str -> Vec Planned
-plan s filter = (((flatten (&s.features)).into_iter ().filter (\p -> selected filter (&p.id))).map (\p -> planned (&s.changes) p)).collect ()
+plan s filter = (((flatten $ &s.features).into_iter ().filter (\p -> selected filter (&p.id))).map (\p -> planned (&s.changes) p)).collect ()
 
 planned : &[Change] -> Placed -> Planned
 planned changes p = Planned {
@@ -48,25 +48,25 @@ planned changes p = Planned {
 
 -- | Every scenario id in the tree.
 pub scenario_ids : &Suite -> Vec String
-scenario_ids s = ((flatten (&s.features)).iter ().map (\p -> p.id.clone ())).collect ()
+scenario_ids s = ((flatten $ &s.features).iter ().map (\p -> p.id.clone ())).collect ()
 
 -- | Everything wrong with the suite as written, one line each; empty is sound.
 pub problems : &Suite -> Vec String
 problems s =
-  placed = flatten (&s.features)
-  ids = scenario_ids s
+  placed  = flatten $ &s.features
+  ids     = scenario_ids s
   mut out = Vec::new () : Vec String
   out.extend ((duplicates $ (s.model.entries.iter ().map (\e -> e.id.clone ())).collect ()).into_iter ().map (\d -> "model: the id {d} is named more than once"))
-  out.extend ((duplicates (ids.clone ())).into_iter ().map (\d -> "tree: the scenario {d} is defined more than once"))
+  out.extend ((duplicates $ ids.clone ()).into_iter ().map (\d -> "tree: the scenario {d} is defined more than once"))
   out.extend ((duplicates $ (s.changes.iter ().map (\c -> c.id.clone ())).collect ()).into_iter ().map (\d -> "changes: the change {d} is defined more than once"))
   out.extend (placed.iter ().flat_map (\p -> scenario_problems (&s.model) p))
-  out.extend (s.changes.iter ().flat_map (\c -> change_problems c (&ids)))
+  out.extend (s.changes.iter ().flat_map (\c -> change_problems c $ &ids))
   out
 
 scenario_problems : &Model -> &Placed -> Vec String
 scenario_problems m p =
-  hits = ((hits_of (&p.scenario)).into_iter ().filter_map (\h -> hit_problem m (&h))).map (\why -> "{p.id}: {why}")
-  frames = ((frames_of (&p.scenario)).into_iter ().filter_map (\k -> frame_problem m (&k))).map (\why -> "{p.id}: {why}")
+  hits   = ((hits_of $ &p.scenario).into_iter ().filter_map (\h -> hit_problem m $ &h)).map (\why -> "{p.id}: {why}")
+  frames = ((frames_of $ &p.scenario).into_iter ().filter_map (\k -> frame_problem m $ &k)).map (\why -> "{p.id}: {why}")
   (hits.chain frames).collect ()
 
 -- | What is wrong with a `when`'s hit, if anything.
@@ -78,9 +78,9 @@ hit_problem m h =
 state_problem : &Entry -> &Hit -> Option String
 state_problem e h =
   | h.state.as_ref () is Some s =
-    | e.states.is_empty ()   = Some "when names {h.id} in the state {s}, but it has no states"
-    | e.states.contains s    = None
-    | _                      = Some "when names {h.id} in the state {s}, which is not one of its states ({listed (&e.states)})"
+    | e.states.is_empty () = Some "when names {h.id} in the state {s}, but it has no states"
+    | e.states.contains s  = None
+    | _                    = Some "when names {h.id} in the state {s}, which is not one of its states ({listed (&e.states)})"
   | e.states.is_empty ()        = None
   | _                           = Some "when names {h.id} without a state; name one of {listed (&e.states)}"
 
@@ -98,8 +98,8 @@ frame_problem m k =
 
 change_problems : &Change -> &[String] -> Vec String
 change_problems c ids =
-  named = (((c.adds.iter ()).chain (c.modifies.iter ())).filter (\id -> !ids.contains id)).map (\id -> "change {c.id}: names the scenario {id}, which does not exist")
-  removed = (c.removes.iter ()).filter_map (\id -> removal_problem c id (ids.contains id))
+  named   = ((c.adds.iter ().chain (c.modifies.iter ())).filter (\id -> !ids.contains id)).map (\id -> "change {c.id}: names the scenario {id}, which does not exist")
+  removed = c.removes.iter ().filter_map (\id -> removal_problem c id $ ids.contains id)
   (named.chain removed).collect ()
 
 removal_problem : &Change -> &String -> bool -> Option String
