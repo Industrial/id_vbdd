@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3
+
+### Fixes and other changes
+
+- chore(deps): bump 3 dependencies to their latest releases (#23) (b15a62c)
+
 ## 0.4.2
 
 ### Fixes and other changes
